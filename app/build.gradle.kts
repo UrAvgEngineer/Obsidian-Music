@@ -31,6 +31,7 @@ android {
         targetSdk = 35
         versionCode = 17
         versionName = "3.5.3"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appAuthRedirectScheme"] = "obsidian"
 
         // Native FLAC codec (app/src/main/cpp) — Lossless quality tier.
@@ -132,7 +133,9 @@ configurations.all {
         name.contains("kapt", ignoreCase = true) ||
         name.contains("annotationProcessor", ignoreCase = true) ||
         name.contains("classpath", ignoreCase = true)
-    if (!isProcessorConfig) {
+    // Android's test runner (UTP) needs protobuf-java to start connected tests
+    val isTestPlatformConfig = name.startsWith("_internal-unified-test-platform")
+    if (!isProcessorConfig && !isTestPlatformConfig) {
         exclude(group = "com.google.protobuf", module = "protobuf-java")
     }
 }
