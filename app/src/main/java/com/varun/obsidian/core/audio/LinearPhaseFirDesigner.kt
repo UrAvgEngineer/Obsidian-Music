@@ -24,8 +24,8 @@ internal class Radix2Fft(val size: Int) {
 
     private val half = size ushr 1
     private val bitRev = IntArray(size)
-    private val cosTable = DoubleArray(half)
-    private val sinTable = DoubleArray(half)
+    internal val cosTable = DoubleArray(half)
+    internal val sinTable = DoubleArray(half)
 
     init {
         val bits = Integer.numberOfTrailingZeros(size)
@@ -159,6 +159,15 @@ object LinearPhaseFirDesigner {
     private const val MAX_ERROR_FREQ_HZ = 20_000.0
     private const val BASE_PARTITION_SIZE = 1_024
 
+    // Thread-safe bounded cache of immutable FFT twiddle/bit-reversal tables.
+    private val fftCache = java.util.concurrent.ConcurrentHashMap<Int, Radix2Fft>()
+
+    internal fun getFft(size: Int): Radix2Fft {
+        fftCache[size]?.let { return it }
+        if (fftCache.size >= 16) fftCache.clear()
+        return fftCache.computeIfAbsent(size) { Radix2Fft(it) }
+    }
+
     /** Sample-rate multiplier keeping FIR time span roughly constant across 44.1-192 kHz. */
     fun sampleRateMultiplier(sampleRateHz: Int): Int = when {
         sampleRateHz <= 56_000 -> 1
@@ -215,6 +224,7 @@ object LinearPhaseFirDesigner {
         snapshot: ParametricEqSnapshot,
         sampleRateHz: Int,
         quality: LinearPhaseQuality,
+        computeAchievedError: Boolean = true,
     ): LinearPhaseKernel {
         val length = kernelLengthFor(sampleRateHz, quality)
         val partitionSize = partitionSizeFor(sampleRateHz)
@@ -270,20 +280,45 @@ object LinearPhaseFirDesigner {
         // FFT grid at least 8x the filter length.
         val fftSize = nextPowerOfTwo(length * MIN_FFT_MULTIPLIER)
         val halfFft = fftSize ushr 1
+        val fft = getFft(fftSize)
+        val cosTable = fft.cosTable
+        val sinTable = fft.sinTable
         val real = DoubleArray(fftSize)
         val imag = DoubleArray(fftSize)
+        val minW = 2.0 * PI * 1.0 / sr
+        val maxW = 2.0 * PI * 0.499
+        val minCw = cos(minW); val minSw = sin(minW)
+        val minC2w = 2.0 * minCw * minCw - 1.0; val minS2w = 2.0 * minSw * minCw
+        val maxCw = cos(maxW); val maxSw = sin(maxW)
+        val maxC2w = 2.0 * maxCw * maxCw - 1.0; val maxS2w = 2.0 * maxSw * maxCw
 
         for (k in 0..halfFft) {
             val freqHz = (k.toDouble() * sr) / fftSize
-            var totalDb = 0.0
-            for (i in 0 until activeCount) {
-                totalDb += DigitalFilterEngine.evaluateMagnitudeResponseDb(
-                    b0[i], b1[i], b2[i], a1[i], a2[i], freqHz, sr,
-                )
+            val cW: Double
+            val sW: Double
+            val c2W: Double
+            val s2W: Double
+            when {
+                freqHz <= 1.0 -> {
+                    cW = minCw; sW = minSw; c2W = minC2w; s2W = minS2w
+                }
+                freqHz >= sr * 0.499 -> {
+                    cW = maxCw; sW = maxSw; c2W = maxC2w; s2W = maxS2w
+                }
+                k == halfFft -> {
+                    cW = -1.0; sW = 0.0; c2W = 1.0; s2W = 0.0
+                }
+                else -> {
+                    cW = cosTable[k]
+                    sW = -sinTable[k]
+                    c2W = 2.0 * cW * cW - 1.0
+                    s2W = 2.0 * sW * cW
+                }
             }
-            val mag = if (totalDb.isFinite()) {
-                if (totalDb <= -120.0) 0.0 else 10.0.pow(totalDb / 20.0)
-            } else 1.0
+            val totalHPow2 = DigitalFilterEngine.evaluateCombinedMagnitudeSquared(
+                b0, b1, b2, a1, a2, activeCount, cW, sW, c2W, s2W,
+            )
+            val mag = if (totalHPow2 <= 1e-12) 0.0 else kotlin.math.sqrt(totalHPow2)
             real[k] = mag
             imag[k] = 0.0
             if (k in 1 until halfFft) {
@@ -293,7 +328,6 @@ object LinearPhaseFirDesigner {
         }
 
         // Zero-phase inverse FFT.
-        val fft = Radix2Fft(fftSize)
         fft.inverse(real, imag)
 
         // Center and plain-truncate to odd length, enforcing exact bit-for-bit symmetry.
@@ -332,40 +366,52 @@ object LinearPhaseFirDesigner {
             }
         }
 
-        // Also check achieved error (ignoring headroom and points below -60 dB)
-        // and include any peak at exact enabled band center frequencies.
         var achievedMaxErrorDb = 0.0
-        val errLo = MIN_ERROR_FREQ_HZ.coerceAtMost(sr * 0.499)
-        val errHi = MAX_ERROR_FREQ_HZ.coerceAtMost(sr * 0.499)
-        val logLo = ln(errLo)
-        val logHi = ln(errHi)
+        if (computeAchievedError) {
+            val errLo = MIN_ERROR_FREQ_HZ.coerceAtMost(sr * 0.499)
+            val errHi = MAX_ERROR_FREQ_HZ.coerceAtMost(sr * 0.499)
+            val logLo = ln(errLo)
+            val logHi = ln(errHi)
 
-        fun evaluateErrorAt(freqHz: Double) {
-            var targetDb = 0.0
-            for (i in 0 until activeCount) {
-                targetDb += DigitalFilterEngine.evaluateMagnitudeResponseDb(
-                    b0[i], b1[i], b2[i], a1[i], a2[i], freqHz, sr,
+            fun evaluateErrorAt(freqHz: Double) {
+                val safeF = freqHz.coerceIn(1.0, sr * 0.499)
+                val w = 2.0 * PI * safeF / sr
+                val cW = cos(w)
+                val sW = sin(w)
+                val c2W = 2.0 * cW * cW - 1.0
+                val s2W = 2.0 * sW * cW
+                val targetDb = 10.0 * log10(
+                    DigitalFilterEngine.evaluateCombinedMagnitudeSquared(
+                        b0, b1, b2, a1, a2, activeCount, cW, sW, c2W, s2W,
+                    )
                 )
+                val kernelMag = evaluateSymmetricFirMagnitude(rawTaps, freqHz, sr)
+                val kernelDb = 20.0 * log10(kernelMag.coerceAtLeast(1e-12))
+                if (kernelDb > kernelPeakDb) kernelPeakDb = kernelDb
+                if (!targetDb.isFinite() || targetDb < ERROR_FLOOR_DB) return
+                val err = abs(kernelDb - targetDb)
+                if (err.isFinite() && err > achievedMaxErrorDb) {
+                    achievedMaxErrorDb = err
+                }
             }
-            val kernelMag = evaluateSymmetricFirMagnitude(rawTaps, freqHz, sr)
-            val kernelDb = 20.0 * log10(kernelMag.coerceAtLeast(1e-12))
-            if (kernelDb > kernelPeakDb) kernelPeakDb = kernelDb
-            if (!targetDb.isFinite() || targetDb < ERROR_FLOOR_DB) return
-            val err = abs(kernelDb - targetDb)
-            if (err.isFinite() && err > achievedMaxErrorDb) {
-                achievedMaxErrorDb = err
-            }
-        }
 
-        for (s in 0 until ERROR_GRID_POINTS) {
-            val t = s.toDouble() / (ERROR_GRID_POINTS - 1)
-            val f = exp(logLo + (logHi - logLo) * t)
-            evaluateErrorAt(f)
-        }
-        for (i in 0 until activeCount) {
-            val fc = centerFreqs[i]
-            if (fc in errLo..errHi) {
-                evaluateErrorAt(fc)
+            for (s in 0 until ERROR_GRID_POINTS) {
+                val t = s.toDouble() / (ERROR_GRID_POINTS - 1)
+                val f = exp(logLo + (logHi - logLo) * t)
+                evaluateErrorAt(f)
+            }
+            for (i in 0 until activeCount) {
+                val fc = centerFreqs[i]
+                if (fc in errLo..errHi) {
+                    evaluateErrorAt(fc)
+                }
+            }
+        } else {
+            // Still check exact band center peaks for headroom even while dragging.
+            for (i in 0 until activeCount) {
+                val kernelMag = evaluateSymmetricFirMagnitude(rawTaps, centerFreqs[i], sr)
+                val kernelDb = 20.0 * log10(kernelMag.coerceAtLeast(1e-12))
+                if (kernelDb > kernelPeakDb) kernelPeakDb = kernelDb
             }
         }
 
@@ -444,7 +490,7 @@ object LinearPhaseFirDesigner {
         val partitionCount = (taps.size + partitionSize - 1) / partitionSize
         val partRe = DoubleArray(partitionCount * halfBins)
         val partIm = DoubleArray(partitionCount * halfBins)
-        val fft = Radix2Fft(fftSize)
+        val fft = getFft(fftSize)
         val tmpRe = DoubleArray(fftSize)
         val tmpIm = DoubleArray(fftSize)
 

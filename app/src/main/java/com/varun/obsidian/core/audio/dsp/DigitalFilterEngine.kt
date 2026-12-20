@@ -90,6 +90,49 @@ class DigitalFilterEngine {
             }
         }
 
+        /**
+         * Squared magnitude response |H(e^(jw))|^2 for precomputed cos/sin values.
+         * Single source of truth used by both dB response evaluation and fast
+         * combined-curve FIR design (multiplying squared magnitudes avoids per-band log10).
+         */
+        fun evaluateMagnitudeSquared(
+            b0: Double, b1: Double, b2: Double,
+            a1: Double, a2: Double,
+            cW: Double, sW: Double,
+            c2W: Double, s2W: Double,
+        ): Double {
+            val nr = b0 + b1 * cW + b2 * c2W
+            val ni = b1 * sW + b2 * s2W
+            val dr = 1.0 + a1 * cW + a2 * c2W
+            val di = a1 * sW + a2 * s2W
+            val denominatorPower = dr * dr + di * di
+            val hPow2 = if (denominatorPower.isFinite() && denominatorPower > 1e-24) {
+                (nr * nr + ni * ni) / denominatorPower
+            } else Double.NaN
+            return if (hPow2.isFinite() && hPow2 >= 0.0) hPow2.coerceAtLeast(1e-12) else 1.0
+        }
+
+        /**
+         * Combined squared magnitude response across [bandCount] active biquads
+         * using precomputed trigonometric values.
+         */
+        fun evaluateCombinedMagnitudeSquared(
+            b0: DoubleArray, b1: DoubleArray, b2: DoubleArray,
+            a1: DoubleArray, a2: DoubleArray,
+            bandCount: Int,
+            cW: Double, sW: Double,
+            c2W: Double, s2W: Double,
+        ): Double {
+            var product = 1.0
+            for (i in 0 until bandCount) {
+                product *= evaluateMagnitudeSquared(
+                    b0[i], b1[i], b2[i], a1[i], a2[i],
+                    cW, sW, c2W, s2W,
+                )
+            }
+            return if (product.isFinite() && product >= 0.0) product.coerceAtLeast(1e-12) else 1.0
+        }
+
         fun evaluateMagnitudeResponseDb(
             b0: Double, b1: Double, b2: Double,
             a1: Double, a2: Double,
@@ -102,18 +145,9 @@ class DigitalFilterEngine {
             val sW = sin(w)
             val c2W = 2.0 * cW * cW - 1.0
             val s2W = 2.0 * sW * cW
-            val nr = b0 + b1 * cW + b2 * c2W
-            val ni = b1 * sW + b2 * s2W
-            val dr = 1.0 + a1 * cW + a2 * c2W
-            val di = a1 * sW + a2 * s2W
-            val denominatorPower = dr * dr + di * di
-            val hPow2 = if (denominatorPower.isFinite() && denominatorPower > 1e-24) {
-                (nr * nr + ni * ni) / denominatorPower
-            } else Double.NaN
-            return if (hPow2.isFinite() && hPow2 >= 0.0) {
-                val db = 10.0 * log10(hPow2.coerceAtLeast(1e-12))
-                if (db.isFinite()) db else 0.0
-            } else 0.0
+            val hPow2 = evaluateMagnitudeSquared(b0, b1, b2, a1, a2, cW, sW, c2W, s2W)
+            val db = 10.0 * log10(hPow2)
+            return if (db.isFinite()) db else 0.0
         }
 
         fun evaluateMagnitudeResponseDb(

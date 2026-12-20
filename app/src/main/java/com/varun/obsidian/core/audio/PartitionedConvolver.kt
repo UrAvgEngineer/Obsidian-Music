@@ -34,7 +34,6 @@ class PartitionedConvolver(
 
     private var activeKernel: LinearPhaseKernel? = null
     private var targetKernel: LinearPhaseKernel? = null
-    private var deferredKernel: LinearPhaseKernel? = null
 
     private var sampleRate: Int = 0
     private var channelCount: Int = 0
@@ -110,6 +109,9 @@ class PartitionedConvolver(
             reset()
             return
         }
+        if (this.sampleRate == sampleRate && this.channelCount == channelCount) {
+            return
+        }
         this.sampleRate = sampleRate
         this.channelCount = channelCount
         this.partitionSize = LinearPhaseFirDesigner.partitionSizeFor(sampleRate)
@@ -121,7 +123,7 @@ class PartitionedConvolver(
             .roundToInt()
             .coerceAtLeast(1)
 
-        this.fft = Radix2Fft(fftSize)
+        this.fft = LinearPhaseFirDesigner.getFft(fftSize)
         val histSize = channelCount * fftSize
         val fdlSize = channelCount * partitionCount * halfBins
         val outSize = channelCount * partitionSize
@@ -154,16 +156,13 @@ class PartitionedConvolver(
         fading = false
         fadePos = 0
         targetKernel = null
-        deferredKernel = null
         snapRequested = false
 
         val initial = publishedKernel
         activeKernel = if (initial != null && isCompatible(initial)) {
             initial
         } else {
-            LinearPhaseFirDesigner.identity(sampleRate, quality).also {
-                if (initial == null) publishedKernel = it
-            }
+            LinearPhaseFirDesigner.identity(sampleRate, quality)
         }
     }
 
@@ -178,15 +177,12 @@ class PartitionedConvolver(
         val currentPublished = publishedKernel
         if (snapRequested) {
             snapRequested = false
-            deferredKernel = null
             fading = false
             fadePos = 0
             targetKernel = null
             if (currentPublished != null && isCompatible(currentPublished)) {
                 activeKernel = currentPublished
             }
-        } else if (fading && currentPublished != null && currentPublished !== targetKernel && isCompatible(currentPublished)) {
-            deferredKernel = currentPublished
         }
 
         val samples = block.samples
@@ -253,7 +249,6 @@ class PartitionedConvolver(
         fading = false
         fadePos = 0
         targetKernel = null
-        deferredKernel = null
         snapRequested = false
         val currentPublished = publishedKernel
         if (sampleRate > 0 && currentPublished != null && isCompatible(currentPublished)) {
@@ -274,7 +269,6 @@ class PartitionedConvolver(
         fft = null
         activeKernel = null
         targetKernel = null
-        deferredKernel = null
         sampleRate = 0
         channelCount = 0
         partitionSize = 0
@@ -293,8 +287,7 @@ class PartitionedConvolver(
 
     private fun maybeStartFadeAtPartitionBoundary() {
         if (fading) return
-        val next = deferredKernel ?: publishedKernel
-        deferredKernel = null
+        val next = publishedKernel
         if (next != null && next !== activeKernel && isCompatible(next)) {
             targetKernel = next
             fading = true

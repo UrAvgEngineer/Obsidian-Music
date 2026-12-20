@@ -181,6 +181,11 @@ class ParametricEqProcessor : FloatAudioProcessor {
     private var fadePos: Int = 0
     private var fading: Boolean = false
 
+    // Preallocated per-channel block scratch buffers (zero allocation in process()).
+    private var activeScratch = DoubleArray(CHUNK_FRAMES)
+    private var targetScratch = DoubleArray(CHUNK_FRAMES)
+    private var fadeWeights = DoubleArray(CHUNK_FRAMES)
+
     /** True while PEQ is enabled with an active band, currently active, or finishing a fade. */
     val isActiveOrFading: Boolean
         get() = publishedSettings.hasActiveBand || activeBankActive || fadingState
@@ -266,35 +271,51 @@ class ParametricEqProcessor : FloatAudioProcessor {
         }
 
         val samples = block.samples
-        var frame = 0
+        var frameOffset = 0
 
-        if (fading) {
-            val totalFadeFrames = fadeFrames
-            while (frame < frameCount && fading) {
-                val progress = (fadePos + 1).toDouble() / totalFadeFrames.toDouble()
-                val weight = if (progress >= 1.0) {
-                    1.0
-                } else {
-                    0.5 * (1.0 - cos(PI * progress))
+        while (frameOffset < frameCount) {
+            val remaining = frameCount - frameOffset
+            if (fading) {
+                val totalFadeFrames = fadeFrames
+                val chunkLen = minOf(remaining, CHUNK_FRAMES, totalFadeFrames - fadePos)
+                val wBuf = fadeWeights
+                for (i in 0 until chunkLen) {
+                    val progress = (fadePos + i + 1).toDouble() / totalFadeFrames.toDouble()
+                    wBuf[i] = if (progress >= 1.0) 1.0 else 0.5 * (1.0 - cos(PI * progress))
                 }
+
                 val oldBank = activeBank
                 val newBank = targetBank
                 val oldActive = oldBank.active
                 val newActive = newBank.active
                 val oldHeadroom = oldBank.headroomGain
                 val newHeadroom = newBank.headroomGain
-                val baseIdx = frame * channels
+                val oldScratch = activeScratch
+                val newScratch = targetScratch
 
                 for (ch in 0 until channels) {
-                    val idx = baseIdx + ch
-                    val x = sanitizeInput(samples[idx])
-                    val oldY = if (oldActive) processSample(oldBank, ch, x) * oldHeadroom else x
-                    val newY = if (newActive) processSample(newBank, ch, x) * newHeadroom else x
-                    samples[idx] = sanitizeOutput(oldY + (newY - oldY) * weight)
+                    var idx = frameOffset * channels + ch
+                    for (i in 0 until chunkLen) {
+                        val x = sanitizeInput(samples[idx])
+                        oldScratch[i] = x
+                        newScratch[i] = x
+                        idx += channels
+                    }
+
+                    val oldOk = if (oldActive) processBankChunk(oldBank, ch, oldScratch, chunkLen) else true
+                    val newOk = if (newActive) processBankChunk(newBank, ch, newScratch, chunkLen) else true
+
+                    idx = frameOffset * channels + ch
+                    for (i in 0 until chunkLen) {
+                        val oldY = if (!oldOk) 0.0 else if (oldActive) oldScratch[i] * oldHeadroom else oldScratch[i]
+                        val newY = if (!newOk) 0.0 else if (newActive) newScratch[i] * newHeadroom else newScratch[i]
+                        samples[idx] = sanitizeOutput(oldY + (newY - oldY) * wBuf[i])
+                        idx += channels
+                    }
                 }
 
-                frame++
-                fadePos++
+                frameOffset += chunkLen
+                fadePos += chunkLen
                 if (fadePos >= totalFadeFrames) {
                     val prevActive = activeBank
                     activeBank = targetBank
@@ -310,50 +331,93 @@ class ParametricEqProcessor : FloatAudioProcessor {
                         startFadeIfChanged(pending, sr.toDouble())
                     }
                 }
-            }
-        }
+            } else {
+                val currentBank = activeBank
+                if (!currentBank.active) return
 
-        if (frame >= frameCount) return
-        val currentBank = activeBank
-        if (!currentBank.active) return
+                val chunkLen = minOf(remaining, CHUNK_FRAMES)
+                val headroom = currentBank.headroomGain
+                val scratch = activeScratch
 
-        val headroom = currentBank.headroomGain
-        val bandCount = currentBank.bandCount
-        val b0 = currentBank.b0
-        val b1 = currentBank.b1
-        val b2 = currentBank.b2
-        val a1 = currentBank.a1
-        val a2 = currentBank.a2
-        val z1 = currentBank.z1
-        val z2 = currentBank.z2
-
-        while (frame < frameCount) {
-            val baseIdx = frame * channels
-            for (ch in 0 until channels) {
-                val idx = baseIdx + ch
-                val chBase = ch * MAX_BANDS
-                var s = sanitizeInput(samples[idx])
-                for (b in 0 until bandCount) {
-                    val st = chBase + b
-                    val z1Prev = z1[st]
-                    var y = b0[b] * s + z1Prev
-                    var z1Next = b1[b] * s - a1[b] * y + z2[st]
-                    var z2Next = b2[b] * s - a2[b] * y
-                    if (abs(z1Next) < DENORMAL_THRESHOLD) z1Next = 0.0
-                    if (abs(z2Next) < DENORMAL_THRESHOLD) z2Next = 0.0
-                    if (!y.isFinite() || !z1Next.isFinite() || !z2Next.isFinite()) {
-                        y = 0.0
-                        z1Next = 0.0
-                        z2Next = 0.0
+                for (ch in 0 until channels) {
+                    var idx = frameOffset * channels + ch
+                    for (i in 0 until chunkLen) {
+                        scratch[i] = sanitizeInput(samples[idx])
+                        idx += channels
                     }
-                    z1[st] = z1Next
-                    z2[st] = z2Next
-                    s = y
+
+                    val ok = processBankChunk(currentBank, ch, scratch, chunkLen)
+
+                    idx = frameOffset * channels + ch
+                    if (ok) {
+                        for (i in 0 until chunkLen) {
+                            samples[idx] = sanitizeOutput(scratch[i] * headroom)
+                            idx += channels
+                        }
+                    } else {
+                        for (i in 0 until chunkLen) {
+                            samples[idx] = 0f
+                            idx += channels
+                        }
+                    }
                 }
-                samples[idx] = sanitizeOutput(s * headroom)
+                frameOffset += chunkLen
             }
-            frame++
         }
+    }
+
+    /**
+     * Runs every active band in [bank] over [buf][0 until len] one band at a time using
+     * local variables for coefficients and delay state. Checks finiteness and flushes
+     * denormals once per band per block (never per sample).
+     */
+    private fun processBankChunk(
+        bank: FilterBank,
+        channel: Int,
+        buf: DoubleArray,
+        len: Int,
+    ): Boolean {
+        val chBase = channel * MAX_BANDS
+        val bandCount = bank.bandCount
+        val b0Arr = bank.b0
+        val b1Arr = bank.b1
+        val b2Arr = bank.b2
+        val a1Arr = bank.a1
+        val a2Arr = bank.a2
+        val z1Arr = bank.z1
+        val z2Arr = bank.z2
+
+        for (b in 0 until bandCount) {
+            val b0 = b0Arr[b]
+            val b1 = b1Arr[b]
+            val b2 = b2Arr[b]
+            val a1 = a1Arr[b]
+            val a2 = a2Arr[b]
+            val st = chBase + b
+            var lz1 = z1Arr[st]
+            var lz2 = z2Arr[st]
+
+            for (i in 0 until len) {
+                val s = buf[i]
+                val y = b0 * s + lz1
+                lz1 = b1 * s - a1 * y + lz2
+                lz2 = b2 * s - a2 * y
+                buf[i] = y
+            }
+
+            if (!lz1.isFinite() || !lz2.isFinite()) {
+                for (k in 0 until bandCount) {
+                    z1Arr[chBase + k] = 0.0
+                    z2Arr[chBase + k] = 0.0
+                }
+                return false
+            }
+            if (abs(lz1) < DENORMAL_THRESHOLD) lz1 = 0.0
+            if (abs(lz2) < DENORMAL_THRESHOLD) lz2 = 0.0
+            z1Arr[st] = lz1
+            z2Arr[st] = lz2
+        }
+        return true
     }
 
     override fun flush() {
@@ -501,38 +565,6 @@ class ParametricEqProcessor : FloatAudioProcessor {
         bank.active = true
     }
 
-    private fun processSample(bank: FilterBank, channel: Int, input: Double): Double {
-        var s = input
-        val chBase = channel * MAX_BANDS
-        val bandCount = bank.bandCount
-        val b0 = bank.b0
-        val b1 = bank.b1
-        val b2 = bank.b2
-        val a1 = bank.a1
-        val a2 = bank.a2
-        val z1 = bank.z1
-        val z2 = bank.z2
-
-        for (b in 0 until bandCount) {
-            val st = chBase + b
-            val z1Prev = z1[st]
-            var y = b0[b] * s + z1Prev
-            var z1Next = b1[b] * s - a1[b] * y + z2[st]
-            var z2Next = b2[b] * s - a2[b] * y
-            if (abs(z1Next) < DENORMAL_THRESHOLD) z1Next = 0.0
-            if (abs(z2Next) < DENORMAL_THRESHOLD) z2Next = 0.0
-            if (!y.isFinite() || !z1Next.isFinite() || !z2Next.isFinite()) {
-                y = 0.0
-                z1Next = 0.0
-                z2Next = 0.0
-            }
-            z1[st] = z1Next
-            z2[st] = z2Next
-            s = y
-        }
-        return s
-    }
-
     private fun sanitizeInput(sample: Float): Double {
         val d = sample.toDouble()
         return if (d.isFinite()) d else 0.0
@@ -549,6 +581,7 @@ class ParametricEqProcessor : FloatAudioProcessor {
         const val MAX_BANDS = DigitalFilterEngine.MAX_BANDS
         const val CROSSFADE_MS = 20.0
         const val HEADROOM_GRID_POINTS = 512
+        private const val CHUNK_FRAMES = 512
         private const val DENORMAL_THRESHOLD = 1e-24
     }
 }

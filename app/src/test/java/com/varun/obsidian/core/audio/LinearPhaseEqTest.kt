@@ -552,4 +552,142 @@ class LinearPhaseEqTest {
             }
         }
     }
+
+    @Test
+    fun sameFormatReconfigurePreservesConvolverHistoryAndFade() {
+        val sr = 48_000
+        val quality = LinearPhaseQuality.EFFICIENT
+        val k1 = LinearPhaseFirDesigner.design(snap(band(FilterType.Peak, 60f, 6f, 2f)), sr, quality)
+        val k2 = LinearPhaseFirDesigner.design(snap(band(FilterType.Peak, 60f, -6f, 2f)), sr, quality)
+        val total = 10_000
+        val input = FloatArray(total) { i -> (0.25 * sin(2.0 * PI * 63.0 * i / sr)).toFloat() }
+
+        fun run(reconfigureMidway: Boolean): FloatArray {
+            val conv = PartitionedConvolver(quality)
+            conv.snapKernel(k1)
+            conv.configure(sr, 1)
+            val out = FloatArray(total)
+            var off = 0
+            while (off < total) {
+                if (off == 2_048) conv.updateKernel(k2)
+                if (reconfigureMidway && off == 4_500) conv.configure(sr, 1)
+                val n = minOf(256, total - off)
+                val blk = AudioBlock(1, n).apply { reset(n) }
+                System.arraycopy(input, off, blk.samples, 0, n)
+                conv.process(blk)
+                System.arraycopy(blk.samples, 0, out, off, n)
+                off += n
+            }
+            return out
+        }
+
+        val ref = run(reconfigureMidway = false)
+        val reconf = run(reconfigureMidway = true)
+        var maxDiff = 0f
+        for (i in ref.indices) {
+            val d = abs(ref[i] - reconf[i])
+            if (d > maxDiff) maxDiff = d
+        }
+        assertTrue("Same-format configure() broke convolver state/fade: maxDiff=$maxDiff", maxDiff <= 1e-6f)
+    }
+
+    @Test
+    fun configureNeverOverwritesPublishedKernel() {
+        val sr = 48_000
+        val quality = LinearPhaseQuality.EFFICIENT
+        val conv = PartitionedConvolver(quality)
+        // Call configure() with no kernel published yet, then confirm updateKernel works without race.
+        conv.configure(sr, 1)
+        val k = LinearPhaseFirDesigner.design(snap(band(FilterType.Peak, 1_000f, -9f, 2f)), sr, quality)
+        conv.updateKernel(k)
+        // Second configure with same format must preserve pending publishedKernel and never reset it to identity.
+        conv.configure(sr, 1)
+        val total = conv.latencyFrames + sr / 2
+        val blk = AudioBlock(1, 512)
+        var off = 0
+        while (off < total) {
+            val n = minOf(512, total - off)
+            blk.reset(n)
+            for (i in 0 until n) blk.samples[i] = (0.25 * sin(2.0 * PI * 1_000.0 * (off + i) / sr)).toFloat()
+            conv.process(blk)
+            off += n
+        }
+        val meas = AudioBlock(1, 480).apply { reset(480) }
+        for (i in 0 until 480) meas.samples[i] = (0.25 * sin(2.0 * PI * 1_000.0 * (off + i) / sr)).toFloat()
+        conv.process(meas)
+        val outRms = sqrt((0 until 480).sumOf { meas.samples[it].toDouble().pow(2) } / 480)
+        val inRms = 0.25 / sqrt(2.0)
+        assertEquals(-9.0, 20.0 * log10(outRms / inRms), 0.1)
+    }
+
+    @Test
+    fun squaredMagnitudeCombinedCurveMatchesSumOfBandDbWithin1eMinus9() {
+        val sr = 48_000.0
+        val bands = listOf(
+            band(FilterType.Peak, 60f, 6f, 2f),
+            band(FilterType.LowShelf, 150f, 4f, 0.7f),
+            band(FilterType.HighShelf, 8_000f, -5f, 0.8f),
+            band(FilterType.HighPass, 30f, 0f, 0.707f),
+            band(FilterType.LowPass, 16_000f, 0f, 0.9f),
+            band(FilterType.BandPass, 1_200f, 0f, 1.5f),
+            band(FilterType.Notch, 3_200f, 0f, 12f),
+            band(FilterType.AllPass, 2_000f, 0f, 1.0f),
+        )
+        val n = bands.size
+        val b0 = DoubleArray(n); val b1 = DoubleArray(n); val b2 = DoubleArray(n)
+        val a1 = DoubleArray(n); val a2 = DoubleArray(n)
+        bands.forEachIndexed { idx, b ->
+            DigitalFilterEngine.computeCoefficientsInto(b.type, b.frequencyHz, b.gainDb, b.q, sr, b0, b1, b2, a1, a2, idx)
+        }
+
+        var maxErrDb = 0.0
+        for (i in 0 until 256) {
+            val f = 20.0 * (1_000.0).pow(i.toDouble() / 255.0)
+            val safeF = f.coerceIn(1.0, sr * 0.499)
+            val w = 2.0 * PI * safeF / sr
+            val cW = cos(w); val sW = sin(w)
+            val c2W = 2.0 * cW * cW - 1.0; val s2W = 2.0 * sW * cW
+            val fastDb = 10.0 * log10(
+                DigitalFilterEngine.evaluateCombinedMagnitudeSquared(b0, b1, b2, a1, a2, n, cW, sW, c2W, s2W)
+            )
+            var refDb = 0.0
+            for (k in 0 until n) {
+                refDb += DigitalFilterEngine.evaluateMagnitudeResponseDb(b0[k], b1[k], b2[k], a1[k], a2[k], f, sr)
+            }
+            if (refDb < -100.0) continue
+            val err = abs(fastDb - refDb)
+            if (err > maxErrDb) maxErrDb = err
+            assertTrue("Curve mismatch $err dB > 1e-9 dB at ${f}Hz", err <= 1e-9)
+        }
+        println("COMBINED_MAG_SQ_MAX_ERR_DB=$maxErrDb")
+    }
+
+    @Test
+    fun dragDesignSkipsErrorComputationAndIsFast() {
+        val settings = snap(
+            *Array(16) { idx ->
+                band(FilterType.Peak, DigitalFilterEngine.DEFAULT_FREQUENCIES_HZ[idx], if (idx % 2 == 0) 3f else -3f, 2f)
+            }
+        )
+        // Warmup twiddle caches.
+        LinearPhaseFirDesigner.design(settings, 48_000, LinearPhaseQuality.BALANCED, computeAchievedError = true)
+        LinearPhaseFirDesigner.design(settings, 192_000, LinearPhaseQuality.PRECISE, computeAchievedError = true)
+
+        println("=== A6_DESIGN_BENCHMARK_AFTER (PC_ONLY, warm twiddle cache) ===")
+        for (sr in intArrayOf(48_000, 192_000)) {
+            for (quality in LinearPhaseQuality.entries) {
+                val t0 = System.nanoTime()
+                val kFull = LinearPhaseFirDesigner.design(settings, sr, quality, computeAchievedError = true)
+                val fullMs = (System.nanoTime() - t0) / 1_000_000.0
+
+                val t1 = System.nanoTime()
+                val kDrag = LinearPhaseFirDesigner.design(settings, sr, quality, computeAchievedError = false)
+                val dragMs = (System.nanoTime() - t1) / 1_000_000.0
+
+                assertEquals(0.0, kDrag.achievedMaxErrorDb, 0.0)
+                assertEquals(kFull.headroomGain, kDrag.headroomGain, 0.0)
+                println("  sr=${sr}Hz | $quality | full=${"%.2f".format(fullMs)}ms | drag=${"%.2f".format(dragMs)}ms | err=${"%.5f".format(kFull.achievedMaxErrorDb)}")
+            }
+        }
+    }
 }

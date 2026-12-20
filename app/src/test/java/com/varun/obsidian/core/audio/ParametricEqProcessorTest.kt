@@ -173,6 +173,141 @@ class ParametricEqProcessorTest {
     }
 
     @Test
+    fun blockByBandMatchesSampleBySampleReferenceWithin1eMinus6() {
+        val sr = 48_000
+        val bands1 = listOf(
+            band(FilterType.LowShelf, 120f, 4.5f, 0.7f),
+            band(FilterType.Peak, 60f, 6f, 2f),
+            band(FilterType.Peak, 3_200f, -12f, 12f),
+            band(FilterType.HighShelf, 8_000f, 3f, 0.7f),
+        )
+        val bands2 = listOf(
+            band(FilterType.LowShelf, 120f, 2.0f, 0.7f, enabled = false),
+            band(FilterType.Peak, 60f, 8.0f, 2f),
+            band(FilterType.Peak, 3_200f, -6f, 8f),
+            band(FilterType.HighShelf, 8_000f, 5f, 0.7f),
+        )
+        val snap1 = snap(true, bands1)
+        val snap2 = snap(true, bands2)
+        val total = 4_096
+        val input = FloatArray(total * 2) { i ->
+            (0.25 * sin(2.0 * PI * 63.0 * (i / 2) / sr) + 0.15 * sin(2.0 * PI * 3_197.0 * (i / 2) / sr)).toFloat()
+        }
+
+        // Independent sample-by-sample reference for steady state, fade, and band on/off.
+        class RefBank(s: ParametricEqSnapshot) {
+            val active = s.hasActiveBand
+            val idxs = IntArray(16)
+            val types = IntArray(16)
+            val b0 = DoubleArray(16); val b1 = DoubleArray(16); val b2 = DoubleArray(16)
+            val a1 = DoubleArray(16); val a2 = DoubleArray(16)
+            val cFreq = DoubleArray(16)
+            val z1 = DoubleArray(2 * 16)
+            val z2 = DoubleArray(2 * 16)
+            var count = 0
+            var headroomGain = 1.0
+            init {
+                s.bands.forEachIndexed { idx, b ->
+                    if (!b.enabled) return@forEachIndexed
+                    DigitalFilterEngine.computeCoefficientsInto(b.type, b.frequencyHz, b.gainDb, b.q, sr.toDouble(), b0, b1, b2, a1, a2, count)
+                    cFreq[count] = b.frequencyHz.toDouble()
+                    idxs[count] = idx
+                    types[count] = b.type.ordinal
+                    count++
+                }
+                if (count > 0) {
+                    val peakDb = DigitalFilterEngine.computePeakPositiveGainDb(b0, b1, b2, a1, a2, cFreq, count, sr.toDouble())
+                    headroomGain = if (peakDb > 0.0) 10.0.pow(-peakDb / 20.0) else 1.0
+                }
+            }
+            fun copyMatchingFrom(other: RefBank) {
+                for (tb in 0 until count) {
+                    for (ab in 0 until other.count) {
+                        if (other.idxs[ab] == idxs[tb] && other.types[ab] == types[tb]) {
+                            for (ch in 0..1) {
+                                z1[ch * 16 + tb] = other.z1[ch * 16 + ab]
+                                z2[ch * 16 + tb] = other.z2[ch * 16 + ab]
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+            fun step(ch: Int, x: Double): Double {
+                var s = x
+                val base = ch * 16
+                for (b in 0 until count) {
+                    val y = b0[b] * s + z1[base + b]
+                    z1[base + b] = b1[b] * s - a1[b] * y + z2[base + b]
+                    z2[base + b] = b2[b] * s - a2[b] * y
+                    s = y
+                }
+                return s * headroomGain
+            }
+        }
+
+        val fadeFrames = (sr * 20.0 / 1000.0).toInt()
+        val refA = RefBank(snap1)
+        val refB = RefBank(snap2)
+        val expected = FloatArray(total * 2)
+        var fading = false
+        var fadePos = 0
+        for (f in 0 until total) {
+            if (f == 1_000) {
+                refB.copyMatchingFrom(refA)
+                fading = true
+                fadePos = 0
+            }
+            val w = if (fading) {
+                val p = (fadePos + 1).toDouble() / fadeFrames
+                if (p >= 1.0) 1.0 else 0.5 * (1.0 - kotlin.math.cos(PI * p))
+            } else 0.0
+            for (ch in 0..1) {
+                val x = input[f * 2 + ch].toDouble()
+                val y = if (fading) {
+                    val oldY = refA.step(ch, x)
+                    val newY = refB.step(ch, x)
+                    oldY + (newY - oldY) * w
+                } else {
+                    if (fadePos == 0 && f < 1_000) refA.step(ch, x) else refB.step(ch, x)
+                }
+                expected[f * 2 + ch] = y.toFloat()
+            }
+            if (fading) {
+                fadePos++
+                if (fadePos >= fadeFrames) fading = false
+            }
+        }
+
+        for (blockSize in intArrayOf(1, 17, 64, 256, 513, 4_096)) {
+            val proc = ParametricEqProcessor().apply { snapSettings(snap1) }
+            proc.configure(sr, 2)
+            val actual = FloatArray(total * 2)
+            val blk = AudioBlock(2, blockSize)
+            var f = 0
+            var switched = false
+            while (f < total) {
+                if (!switched && f >= 1_000) {
+                    proc.updateSettings(snap2)
+                    switched = true
+                }
+                val n = minOf(blockSize, if (!switched) 1_000 - f else total - f)
+                blk.reset(n)
+                System.arraycopy(input, f * 2, blk.samples, 0, n * 2)
+                proc.process(blk)
+                System.arraycopy(blk.samples, 0, actual, f * 2, n * 2)
+                f += n
+            }
+            var maxErr = 0f
+            for (i in expected.indices) {
+                val e = abs(expected[i] - actual[i])
+                if (e > maxErr) maxErr = e
+            }
+            assertTrue("blockSize=$blockSize maxErr=$maxErr > 1e-6", maxErr <= 1e-6f)
+        }
+    }
+
+    @Test
     fun narrowQ12CutBetweenFixedBandsPreservesExactDepthAndNeighbors() {
         val sr = 48_000
         val cutBand = band(FilterType.Peak, freqHz = 3_200f, gainDb = -12f, q = 12f)
