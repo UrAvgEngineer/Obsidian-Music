@@ -54,6 +54,7 @@ import com.varun.obsidian.core.audio.AudioRouting
 import com.varun.obsidian.core.audio.DspChain
 import com.varun.obsidian.core.audio.OutputPcmMode
 import com.varun.obsidian.core.audio.ParametricEqProcessor
+import com.varun.obsidian.core.audio.PartitionedConvolver
 import com.varun.obsidian.core.audio.PrecisionAudioSink
 import com.varun.obsidian.core.audio.PrecisionAudioSink.Companion.toMedia3PcmEncoding
 import com.varun.obsidian.core.audio.SpatialAudioProcessor
@@ -1312,9 +1313,11 @@ class ObsidianPlaybackService : MediaSessionService() {
                 val peqProcessor = ParametricEqProcessor().apply {
                     snapSettings(initialPeqSnapshot)
                 }
+                val linearEqProcessor = PartitionedConvolver(jadooDspManager.peqLinearQuality.value)
                 val dspChain = DspChain(
                     spatial = processor,
                     parametricEq = peqProcessor,
+                    linearEq = linearEqProcessor,
                     transition = transitionProcessor,
                 )
                 val sink = PrecisionAudioSink(
@@ -1331,6 +1334,8 @@ class ObsidianPlaybackService : MediaSessionService() {
                             channelCount = configuredFormat.channelCount,
                         )
                     },
+                    phaseModeProvider = { jadooDspManager.peqPhaseMode.value },
+                    linearKernelProvider = { sampleRateHz -> jadooDspManager.getLinearKernelFor(sampleRateHz) },
                 )
                 if (processor === spatialAudioProcessorA) {
                     precisionAudioSinkA = sink
@@ -1776,11 +1781,15 @@ class ObsidianPlaybackService : MediaSessionService() {
             }
         )
 
-        // ── Parametric EQ snapshot bridge (must run before creating sinks) ───
+        // ── Parametric EQ snapshot & linear kernel bridges (before creating sinks) ───
         jadooDspManager.setBitPerfectBypass(userPreferencesManager.bitPerfectMode)
         jadooDspManager.setPeqSnapshotListener { snapshot ->
             precisionAudioSinkA?.dspChain?.parametricEq?.updateSettings(snapshot)
             precisionAudioSinkB?.dspChain?.parametricEq?.updateSettings(snapshot)
+        }
+        jadooDspManager.setLinearKernelListener { _, _, kernel ->
+            precisionAudioSinkA?.dspChain?.linearEq?.updateKernel(kernel)
+            precisionAudioSinkB?.dspChain?.linearEq?.updateKernel(kernel)
         }
 
         // ── Renderers factories (with SpatialAudioProcessor & OutputPrecision) ──
@@ -2373,6 +2382,16 @@ class ObsidianPlaybackService : MediaSessionService() {
         serviceScope.launch {
             jadooDspManager.masterEnabled.drop(1).collect {
                 updateAudioEffectSession()
+            }
+        }
+        serviceScope.launch {
+            jadooDspManager.peqPhaseMode.drop(1).collect {
+                requestOutputReconfiguration(forceRebuild = true)
+            }
+        }
+        serviceScope.launch {
+            jadooDspManager.peqLinearQuality.drop(1).collect {
+                requestOutputReconfiguration(forceRebuild = true)
             }
         }
 
@@ -3142,6 +3161,7 @@ class ObsidianPlaybackService : MediaSessionService() {
             activeServiceToast?.cancel()
             activeServiceToast = null
         }
+        jadooDspManager.setLinearKernelListener(null)
         jadooDspManager.setPeqSnapshotListener(null)
         jadooDspManager.detach("Service stopped")
         outputReconfigureJob?.cancel()

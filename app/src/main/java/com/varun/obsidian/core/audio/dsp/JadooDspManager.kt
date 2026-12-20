@@ -4,8 +4,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.varun.obsidian.core.audio.AudioRouting
+import com.varun.obsidian.core.audio.LinearPhaseKernel
+import com.varun.obsidian.core.audio.LinearPhaseKernelManager
+import com.varun.obsidian.core.audio.LinearPhaseQuality
 import com.varun.obsidian.core.audio.ParametricEqBand
 import com.varun.obsidian.core.audio.ParametricEqSnapshot
+import com.varun.obsidian.core.audio.PeqPhaseMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -200,6 +204,18 @@ class JadooDspManager @Inject constructor(
     val peqEnabled: StateFlow<Boolean> = _peqEnabled.asStateFlow()
     val peqBandStates: StateFlow<List<DigitalFilterEngine.BiquadBandState>> = digitalFilterEngine.bandStates
 
+    private val _peqPhaseMode = MutableStateFlow(loadPeqPhaseMode())
+    val peqPhaseMode: StateFlow<PeqPhaseMode> = _peqPhaseMode.asStateFlow()
+
+    private val _peqLinearQuality = MutableStateFlow(loadPeqLinearQuality())
+    val peqLinearQuality: StateFlow<LinearPhaseQuality> = _peqLinearQuality.asStateFlow()
+
+    private val _peqAchievedMaxErrorDb = MutableStateFlow(0.0)
+    val peqAchievedMaxErrorDb: StateFlow<Double> = _peqAchievedMaxErrorDb.asStateFlow()
+
+    private val _peqPreparing = MutableStateFlow(false)
+    val peqPreparing: StateFlow<Boolean> = _peqPreparing.asStateFlow()
+
     private val _preciseGainStaging = MutableStateFlow(prefs.getBoolean("precise_gain_staging", true))
     val preciseGainStaging: StateFlow<Boolean> = _preciseGainStaging.asStateFlow()
 
@@ -235,12 +251,25 @@ class JadooDspManager @Inject constructor(
     @Volatile
     private var peqSnapshotListener: ((ParametricEqSnapshot) -> Unit)? = null
 
+    @Volatile
+    private var linearKernelListener: ((sampleRateHz: Int, quality: LinearPhaseQuality, kernel: LinearPhaseKernel) -> Unit)? = null
+
+    val linearKernelManager = LinearPhaseKernelManager(
+        onStateChanged = { preparing, errorDb ->
+            _peqPreparing.value = preparing
+            _peqAchievedMaxErrorDb.value = errorDb
+        },
+        onKernelReady = { sr, quality, kernel ->
+            linearKernelListener?.invoke(sr, quality, kernel)
+        },
+    )
+
     init {
         digitalFilterEngine.initialize(_routeContext.value.sampleRateHz)
         digitalFilterEngine.enabled = _peqEnabled.value
         val decodedPeq = PeqBandCodec.decode(prefs.getString("peq_bands", "") ?: "")
         decodedPeq.forEachIndexed { idx, band -> digitalFilterEngine.setBand(idx, band) }
-        publishPeqSnapshot()
+        publishPeqSnapshot(isDrag = false)
         _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
 
@@ -249,13 +278,60 @@ class JadooDspManager @Inject constructor(
         listener?.invoke(_currentPeqSnapshot)
     }
 
+    fun setLinearKernelListener(
+        listener: ((sampleRateHz: Int, quality: LinearPhaseQuality, kernel: LinearPhaseKernel) -> Unit)?,
+    ) {
+        linearKernelListener = listener
+    }
+
+    fun getLinearKernelFor(sampleRateHz: Int): LinearPhaseKernel? {
+        if (bitPerfectBypass || _peqPhaseMode.value != PeqPhaseMode.LINEAR) return null
+        val snapshot = _currentPeqSnapshot
+        val quality = _peqLinearQuality.value
+        val cached = linearKernelManager.getCachedKernel(snapshot, sampleRateHz, quality)
+        if (cached != null) return cached
+        linearKernelManager.requestKernels(snapshot, sampleRateHz, quality, isDrag = false)
+        return null
+    }
+
     fun setBitPerfectBypass(bypassed: Boolean) {
         if (bitPerfectBypass == bypassed) return
         bitPerfectBypass = bypassed
-        publishPeqSnapshot()
+        publishPeqSnapshot(isDrag = false)
     }
 
-    private fun publishPeqSnapshot() {
+    fun setPeqPhaseMode(mode: PeqPhaseMode) {
+        if (_peqPhaseMode.value == mode) return
+        _peqPhaseMode.value = mode
+        prefs.edit().putString("peq_phase_mode", mode.name).apply()
+        if (mode == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
+            linearKernelManager.requestKernels(
+                snapshot = _currentPeqSnapshot,
+                currentSampleRateHz = _routeContext.value.sampleRateHz.toInt(),
+                quality = _peqLinearQuality.value,
+                isDrag = false,
+            )
+        } else {
+            _peqPreparing.value = false
+            _peqAchievedMaxErrorDb.value = 0.0
+        }
+    }
+
+    fun setPeqLinearQuality(quality: LinearPhaseQuality) {
+        if (_peqLinearQuality.value == quality) return
+        _peqLinearQuality.value = quality
+        prefs.edit().putString("peq_linear_quality", quality.name).apply()
+        if (_peqPhaseMode.value == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
+            linearKernelManager.requestKernels(
+                snapshot = _currentPeqSnapshot,
+                currentSampleRateHz = _routeContext.value.sampleRateHz.toInt(),
+                quality = quality,
+                isDrag = false,
+            )
+        }
+    }
+
+    private fun publishPeqSnapshot(isDrag: Boolean = false) {
         val bands = List(DigitalFilterEngine.MAX_BANDS) { idx ->
             val band = digitalFilterEngine.getBand(idx)
             ParametricEqBand(
@@ -271,6 +347,14 @@ class JadooDspManager @Inject constructor(
         _currentPeqSnapshot = snapshot
         _peqSnapshot.value = snapshot
         peqSnapshotListener?.invoke(snapshot)
+        if (_peqPhaseMode.value == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
+            linearKernelManager.requestKernels(
+                snapshot = snapshot,
+                currentSampleRateHz = _routeContext.value.sampleRateHz.toInt(),
+                quality = _peqLinearQuality.value,
+                isDrag = isDrag,
+            )
+        }
     }
 
     // ── Session & Route Attachment ──
@@ -321,6 +405,14 @@ class JadooDspManager @Inject constructor(
         _effectiveDeviceType.value = resolveEffectiveDeviceType()
         if (sampleRateChanged) {
             digitalFilterEngine.initialize(context.sampleRateHz)
+            if (_peqPhaseMode.value == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
+                linearKernelManager.requestKernels(
+                    snapshot = _currentPeqSnapshot,
+                    currentSampleRateHz = context.sampleRateHz.toInt(),
+                    quality = _peqLinearQuality.value,
+                    isDrag = false,
+                )
+            }
         }
         val needsFullReattach = forceReattach || (routeKindChanged && (_sbcModeEnabled.value || _autoDeviceProfile.value || _crossfeedEnabled.value))
         when {
@@ -934,7 +1026,7 @@ class JadooDspManager @Inject constructor(
         if (index !in 0 until DigitalFilterEngine.MAX_BANDS) return
         digitalFilterEngine.setBand(index, band)
         persistPeqBands()
-        publishPeqSnapshot()
+        publishPeqSnapshot(isDrag = true)
         _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
 
@@ -1018,6 +1110,10 @@ class JadooDspManager @Inject constructor(
         _loudnessAmount.value = 0.7f
         _loudnessReferencePhon.value = LoudnessContour.DEFAULT_REFERENCE_PHON
         _peqEnabled.value = false
+        _peqPhaseMode.value = PeqPhaseMode.MINIMUM
+        _peqLinearQuality.value = LinearPhaseQuality.BALANCED
+        _peqPreparing.value = false
+        _peqAchievedMaxErrorDb.value = 0.0
         digitalFilterEngine.enabled = false
         for (i in 0 until DigitalFilterEngine.MAX_BANDS) {
             digitalFilterEngine.setBand(i, DigitalFilterEngine.defaultBand(i))
@@ -1059,6 +1155,8 @@ class JadooDspManager @Inject constructor(
             putFloat("loudness_amount", 0.7f)
             putFloat("loudness_ref_phon", LoudnessContour.DEFAULT_REFERENCE_PHON)
             putBoolean("peq_enabled", false)
+            putString("peq_phase_mode", PeqPhaseMode.MINIMUM.name)
+            putString("peq_linear_quality", LinearPhaseQuality.BALANCED.name)
             putBoolean("precise_gain_staging", true)
             apply()
         }
@@ -1220,6 +1318,16 @@ class JadooDspManager @Inject constructor(
     }
 
     // ── Internal Helpers ──
+
+    private fun loadPeqPhaseMode(): PeqPhaseMode {
+        val name = prefs.getString("peq_phase_mode", PeqPhaseMode.MINIMUM.name)
+        return runCatching { PeqPhaseMode.valueOf(name!!) }.getOrDefault(PeqPhaseMode.MINIMUM)
+    }
+
+    private fun loadPeqLinearQuality(): LinearPhaseQuality {
+        val name = prefs.getString("peq_linear_quality", LinearPhaseQuality.BALANCED.name)
+        return runCatching { LinearPhaseQuality.valueOf(name!!) }.getOrDefault(LinearPhaseQuality.BALANCED)
+    }
 
     private fun loadDeviceType(): DeviceType {
         val name = prefs.getString("device_type", DeviceType.General.name)

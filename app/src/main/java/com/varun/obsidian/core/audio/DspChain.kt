@@ -6,7 +6,7 @@ import com.varun.obsidian.BuildConfig
 /**
  * Composite DSP chain executing custom audio processors in their canonical sequence:
  *
- * AudioBlock(Float32) -> SpatialAudioProcessor -> ParametricEqProcessor -> TransitionFilterProcessor -> LoudnessProcessor -> AudioBlock(Float32)
+ * AudioBlock(Float32) -> SpatialAudioProcessor -> EQ (Minimum OR Linear) -> TransitionFilterProcessor -> LoudnessProcessor -> AudioBlock(Float32)
  *
  * Operates purely on in-place Float32 audio blocks without intermediate fixed-point quantization,
  * preserving full dynamic range and headroom.
@@ -14,6 +14,7 @@ import com.varun.obsidian.BuildConfig
 class DspChain(
     val spatial: SpatialAudioProcessor = SpatialAudioProcessor(),
     val parametricEq: ParametricEqProcessor = ParametricEqProcessor(),
+    val linearEq: PartitionedConvolver = PartitionedConvolver(),
     val transition: TransitionFilterProcessor = TransitionFilterProcessor(),
     val loudness: LoudnessProcessor = LoudnessProcessor(),
 ) : FloatAudioProcessor {
@@ -25,6 +26,7 @@ class DspChain(
         this.currentSampleRate = sampleRate
         spatial.configure(sampleRate, channelCount)
         parametricEq.configure(sampleRate, channelCount)
+        linearEq.configure(sampleRate, channelCount)
         transition.configure(sampleRate, channelCount)
         loudness.configure(sampleRate, channelCount)
     }
@@ -32,6 +34,26 @@ class DspChain(
     /** A new track has begun gaplessly on this sink. */
     fun onStreamBoundary() {
         loudness.onStreamBoundary()
+    }
+
+    fun processSpatial(block: AudioBlock) {
+        if (block.frameCount == 0) return
+        spatial.process(block)
+    }
+
+    fun processEq(block: AudioBlock, useLinear: Boolean) {
+        if (block.frameCount == 0) return
+        if (useLinear) {
+            linearEq.process(block)
+        } else {
+            parametricEq.process(block)
+        }
+    }
+
+    fun processPostEq(block: AudioBlock) {
+        if (block.frameCount == 0) return
+        transition.process(block)
+        loudness.process(block)
     }
 
     override fun process(block: AudioBlock) {
@@ -65,11 +87,12 @@ class DspChain(
     override fun flush() {
         spatial.flush()
         parametricEq.flush()
+        linearEq.flush()
         transition.flush()
         loudness.flush()
     }
 
-    /** Flushes non-PEQ processors during sink reconfigure so gapless same-format changes keep PEQ state. */
+    /** Flushes non-EQ processors during sink reconfigure so gapless same-format changes keep EQ state. */
     fun flushForReconfigure() {
         spatial.flush()
         transition.flush()
@@ -80,6 +103,7 @@ class DspChain(
         processCounter = 0L
         spatial.reset()
         parametricEq.reset()
+        linearEq.reset()
         transition.reset()
         loudness.reset()
     }
