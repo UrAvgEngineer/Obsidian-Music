@@ -100,6 +100,7 @@ internal class PeqCurveState {
     private val responseBands = arrayOfNulls<PeqBand>(BANDS)
     private var responseRate = 0f
     private var selectedIndex = -1
+    private var glideId = 0
 
     /** Changes whenever the shown curve changes. Read it while drawing. */
     var version by mutableIntStateOf(0)
@@ -148,17 +149,28 @@ internal class PeqCurveState {
         return changed
     }
 
+    /** Shows the target at once and ends any glide. */
     fun snapToTarget() {
+        glideId++
         shown.lerpFrom(target, target, 0f)
         version++
     }
 
-    fun startGlide() = from.lerpFrom(shown, shown, 0f)
+    fun startGlide(): Int {
+        from.lerpFrom(shown, shown, 0f)
+        return ++glideId
+    }
 
-    fun glide(progress: Float) {
+    /** Ignored once another glide or a finger has taken over. */
+    fun glide(id: Int, progress: Float) {
+        if (id != glideId) return
         shown.lerpFrom(from, target, progress)
         version++
     }
+
+    /** The bands as drawn right now, which differs from [bands] while gliding. */
+    fun asShown(bands: List<PeqBand>): List<PeqBand> =
+        bands.map { it.copy(frequency = dotFrequency(it.index), gain = dotGain(it.index)) }
 
     private fun updateResponse(index: Int, band: PeqBand, sampleRateHz: Float) {
         val out = responses[index]
@@ -203,8 +215,8 @@ internal fun rememberPeqCurveState(
                 if (!moved || currentIsLive() || PerformanceMode.isReducedEffects()) {
                     state.snapToTarget()
                 } else {
-                    state.startGlide()
-                    animate(0f, 1f, animationSpec = AnimationTokens.SnappySpring) { value, _ -> state.glide(value) }
+                    val glide = state.startGlide()
+                    animate(0f, 1f, animationSpec = AnimationTokens.SnappySpring) { value, _ -> state.glide(glide, value) }
                     state.snapToTarget()
                 }
             }
@@ -219,6 +231,10 @@ private fun Density.plotFor(width: Float, height: Float) = PeqPlot(
     bottom = height - 28.dp.toPx(),
 )
 
+/** Returns false when the edit came from a gesture that no longer applies. */
+internal typealias PeqBandEdit =
+    (index: Int, band: DigitalFilterEngine.FilterBand, isFinal: Boolean, epoch: Int?) -> Boolean
+
 /** The editable graph. Dots can be dragged; everywhere else still scrolls the page. */
 @Composable
 internal fun PeqCurveEditor(
@@ -228,7 +244,8 @@ internal fun PeqCurveEditor(
     sampleRateHz: Float,
     enabled: Boolean,
     onSelect: (Int) -> Unit,
-    onEdit: (index: Int, band: DigitalFilterEngine.FilterBand, isFinal: Boolean) -> Unit,
+    epochNow: () -> Int,
+    onEdit: PeqBandEdit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -262,6 +279,7 @@ internal fun PeqCurveEditor(
     val currentOnSelect by rememberUpdatedState(onSelect)
     val currentOnEdit by rememberUpdatedState(onEdit)
     val currentBands by rememberUpdatedState(bandsNow)
+    val currentEpoch by rememberUpdatedState(epochNow)
     val paths = remember { CurvePaths() }
 
     Canvas(
@@ -273,7 +291,7 @@ internal fun PeqCurveEditor(
                 val plot = plotFor(size.width.toFloat(), size.height.toFloat())
                 val index = hitTestBand(
                     plot = plot,
-                    bands = currentBands(),
+                    bands = state.asShown(currentBands()),
                     selectedIndex = currentSelected,
                     x = down.position.x,
                     y = down.position.y,
@@ -282,6 +300,8 @@ internal fun PeqCurveEditor(
                 ) ?: return@awaitEachGesture
 
                 down.consume()
+                state.snapToTarget()
+                val epoch = currentEpoch()
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 currentOnSelect(index)
                 val start = currentBands()[index]
@@ -307,7 +327,8 @@ internal fun PeqCurveEditor(
                         }
                         // Measured from where the drag began, so the dot never jumps to the finger.
                         val at = dot + (change.position - origin)
-                        val next = latest.copy(
+                        // Only position comes from the dot; another finger may change the rest.
+                        val next = currentBands()[index].toFilterBand().copy(
                             frequencyHz = PeqScale.tidyFrequency(plot.frequency(at.x)),
                             gainDb = if (start.type.usesGain) PeqScale.tidyGain(plot.db(at.y)) else latest.gainDb,
                         )
@@ -316,14 +337,18 @@ internal fun PeqCurveEditor(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                         latest = next
-                        currentOnEdit(index, next, false)
+                        if (!currentOnEdit(index, next, false, epoch)) break
                         state.setTarget(currentBands(), index, currentRate)
                         state.snapToTarget()
                     }
                 } finally {
                     // Also runs when the gesture is cancelled, so the last value is always kept.
                     draggedIndex = -1
-                    if (dragging) currentOnEdit(index, latest, true)
+                    if (dragging) {
+                        val last = currentBands()[index].toFilterBand()
+                            .copy(frequencyHz = latest.frequencyHz, gainDb = latest.gainDb)
+                        currentOnEdit(index, last, true, epoch)
+                    }
                 }
             }
         },

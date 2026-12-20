@@ -107,10 +107,9 @@ fun ParametricEqScreen(
         mutableIntStateOf(bands.value.indexOfFirst { it.isEnabled }.coerceAtLeast(0))
     }
     var isLiveEdit by remember { mutableStateOf(false) }
-    val editBand: (Int, FilterBand, Boolean) -> Unit = remember(dspManager) {
-        { index, band, isFinal ->
-            isLiveEdit = !isFinal
-            dspManager.setPeqBand(index, band, isFinal)
+    val editBand: PeqBandEdit = remember(dspManager) {
+        { index, band, isFinal, epoch ->
+            dspManager.setPeqBand(index, band, isFinal, epoch).also { isLiveEdit = it && !isFinal }
         }
     }
     val curveState = rememberPeqCurveState(bands, selectedIndex, routeContext.sampleRateHz) { isLiveEdit }
@@ -161,6 +160,7 @@ fun ParametricEqScreen(
                     state = curveState,
                     bands = bands,
                     bandsNow = { dspManager.peqBandStates.value },
+                    epochNow = { dspManager.peqEditState.value.epoch },
                     selectedIndex = selectedIndex,
                     sampleRateHz = routeContext.sampleRateHz,
                     enabled = enabled,
@@ -322,11 +322,12 @@ private fun PeqCurveCard(
     state: PeqCurveState,
     bands: State<List<PeqBand>>,
     bandsNow: () -> List<PeqBand>,
+    epochNow: () -> Int,
     selectedIndex: Int,
     sampleRateHz: Float,
     enabled: Boolean,
     onSelect: (Int) -> Unit,
-    onEdit: (Int, FilterBand, Boolean) -> Unit,
+    onEdit: PeqBandEdit,
 ) {
     val bandsOn by rememberBandsOn(bands)
     val shape = RoundedCornerShape(18.dp)
@@ -334,6 +335,7 @@ private fun PeqCurveCard(
     PeqCurveEditor(
         state = state,
         bandsNow = bandsNow,
+        epochNow = epochNow,
         selectedIndex = selectedIndex,
         sampleRateHz = sampleRateHz,
         enabled = enabled,
@@ -413,13 +415,15 @@ private fun PeqBandCard(
     bands: State<List<PeqBand>>,
     selectedIndex: Int,
     enabled: Boolean,
-    onEdit: (Int, FilterBand, Boolean) -> Unit,
+    onEdit: PeqBandEdit,
 ) {
     val band by remember(bands, selectedIndex) { derivedStateOf { bands.value[selectedIndex] } }
     val phaseMode by dspManager.peqPhaseMode.collectAsStateWithLifecycle()
     // Always starts from the newest values, so one control can never undo another's change.
+    val editState by dspManager.peqEditState.collectAsStateWithLifecycle()
+    val epoch = editState.epoch
     val edit: (Boolean, FilterBand.() -> FilterBand) -> Unit = { isFinal, change ->
-        onEdit(selectedIndex, dspManager.peqBandStates.value[selectedIndex].toFilterBand().change(), isFinal)
+        onEdit(selectedIndex, dspManager.peqBandStates.value[selectedIndex].toFilterBand().change(), isFinal, epoch)
     }
     val bandName = "Band ${selectedIndex + 1}"
 
@@ -462,8 +466,8 @@ private fun PeqBandCard(
                 fontSize = 13.sp,
             )
         }
-        // A new band gets new sliders, so an unfinished drag ends on the band it started on.
-        key(selectedIndex) { Column(Modifier.padding(horizontal = CardPadding)) {
+        // New bands get new sliders, so an unfinished drag ends on the band and version it began on.
+        key(selectedIndex, epoch) { Column(Modifier.padding(horizontal = CardPadding)) {
             PeqValueSlider(
                 label = "Frequency",
                 valueText = formatFrequency(band.frequency),

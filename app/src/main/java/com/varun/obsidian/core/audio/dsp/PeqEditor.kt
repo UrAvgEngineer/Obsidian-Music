@@ -19,8 +19,7 @@ enum class PeqSlot {
  * History rules:
  * - One drag is one step, however long it lasts.
  * - Finished edits to the same control of the same band within [groupWindowMs] are one step.
- * - Switching between A and B is not a step, but undo returns to the version it changed, so the
- *   listener always sees what was undone.
+ * - Switching between A and B is not a step, but undo and redo show the version they changed.
  */
 class PeqEditor(
     bandsA: List<FilterBand>,
@@ -40,6 +39,14 @@ class PeqEditor(
     private var lastKey: EditKey? = null
     private var lastEditMs = 0L
     private var openDragIndex = NO_DRAG
+
+    /**
+     * Changes whenever something other than a band edit replaces the bands (A/B, undo, redo, copy,
+     * reset, import). A drag that began under an older value must no longer write.
+     */
+    var epoch: Int = 0
+        @Synchronized get
+        private set
 
     val activeSlot: PeqSlot @Synchronized get() = state.slot
     val canUndo: Boolean @Synchronized get() = past.isNotEmpty()
@@ -148,7 +155,8 @@ class PeqEditor(
 
     private fun travel(from: ArrayDeque<State>, to: ArrayDeque<State>): Boolean {
         val target = from.removeLastOrNull() ?: return false
-        to.addLast(state)
+        // Both directions show the version that the step changed.
+        to.addLast(State(state.a, state.b, target.slot))
         state = target
         closeGroup()
         return true
@@ -163,6 +171,7 @@ class PeqEditor(
     private fun closeGroup() {
         lastKey = null
         openDragIndex = NO_DRAG
+        epoch++
     }
 
     private fun withActiveBands(bands: List<FilterBand>): State = when (state.slot) {

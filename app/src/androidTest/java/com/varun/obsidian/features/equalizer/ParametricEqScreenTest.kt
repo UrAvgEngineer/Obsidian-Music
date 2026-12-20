@@ -98,7 +98,12 @@ class ParametricEqScreenTest {
         val d = rule.density.density
         rule.onNodeWithTag(PEQ_CURVE_TAG).performTouchInput {
             down(dotPosition(width, height))
-            repeat(12) { moveBy(Offset(5 * d, -4 * d)) }
+            repeat(6) { moveBy(Offset(5 * d, -4 * d)) }
+        }
+        rule.waitForIdle()
+        assertTrue("sound follows before the finger lifts", band().gain > 2f)
+        rule.onNodeWithTag(PEQ_CURVE_TAG).performTouchInput {
+            repeat(6) { moveBy(Offset(5 * d, -4 * d)) }
             up()
         }
         rule.waitForIdle()
@@ -113,6 +118,36 @@ class ParametricEqScreenTest {
         rule.onNodeWithContentDescription("Undo").assertIsEnabled()
         rule.onNodeWithContentDescription("Redo").performClick()
         assertEquals(after, band())
+    }
+
+    @Test
+    fun switchingVersionMidDragLeavesTheOtherVersionAlone() {
+        show()
+        val d = rule.density.density
+        val before = band()
+        dsp.selectPeqSlot(PeqSlot.B)
+        val untouched = band()
+        for (target in listOf("dot", "slider")) {
+            dsp.selectPeqSlot(PeqSlot.A)
+            rule.waitForIdle()
+            if (target == "slider") slider("Gain").performScrollTo()
+            val node = if (target == "dot") rule.onNodeWithTag(PEQ_CURVE_TAG) else slider("Gain")
+            node.performTouchInput {
+                down(if (target == "dot") dotPosition(width, height) else center)
+                val step = if (target == "dot") Offset(0f, -8 * d) else Offset(width * 0.12f, 0f)
+                repeat(3) { moveBy(step) }
+            }
+            rule.waitForIdle()
+            assertTrue("$target moved", band().gain > before.gain + 1f)
+            dsp.selectPeqSlot(PeqSlot.B)
+            rule.waitForIdle()
+            rule.onNodeWithTag(PEQ_CURVE_TAG).performTouchInput { moveBy(Offset(20 * d, 0f)); up() }
+            rule.waitForIdle()
+            assertEquals("$target must not write into B", untouched, band())
+            dsp.selectPeqSlot(PeqSlot.A)
+            assertTrue("$target stays in A", band().gain > before.gain + 1f)
+            dsp.undoPeqEdit()
+        }
     }
 
     @Test

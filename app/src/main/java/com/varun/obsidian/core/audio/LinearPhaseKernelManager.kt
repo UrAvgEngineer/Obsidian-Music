@@ -1,6 +1,7 @@
 package com.varun.obsidian.core.audio
 
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -21,6 +22,7 @@ enum class PeqPhaseMode {
  */
 data class LinearPhaseAccuracy(
     val snapshot: ParametricEqSnapshot,
+    val sampleRateHz: Int,
     val quality: LinearPhaseQuality,
     val maxErrorDb: Double,
     val worstFrequencyHz: Double,
@@ -90,6 +92,14 @@ class LinearPhaseKernelManager(
 
     private val executor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "obsidian-linear-peq").apply { isDaemon = true }
+    }
+
+    /** Runs only the Precise comparison, so a new edit never waits behind it. */
+    private val comparisonExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "obsidian-linear-peq-compare").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
     }
 
     /** Returns an immutable identity (pure-delay) kernel for [sampleRateHz] and [quality]. */
@@ -248,9 +258,7 @@ class LinearPhaseKernelManager(
         val isIdentity = !snapshot.enabled || !snapshot.hasActiveBand
         val gen = generation.incrementAndGet()
 
-        requestAccuracy(
-            target = if (isIdentity) null else CacheKey(snapshot, primaryRates.first(), quality),
-        )
+        requestAccuracy(snapshot, primaryRates.first(), quality)
 
         if (isIdentity) {
             val cachedDeliveries = ArrayList<Pair<Int, LinearPhaseKernel>>()
@@ -382,6 +390,12 @@ class LinearPhaseKernelManager(
     /** Stops any pending accuracy report, for example when Linear mode is turned off. */
     fun cancelAccuracy() = requestAccuracy(target = null)
 
+    /** Reports accuracy for a stream rate without redesigning or redelivering any kernel. */
+    fun requestAccuracy(snapshot: ParametricEqSnapshot, sampleRateHz: Int, quality: LinearPhaseQuality) {
+        val isIdentity = !snapshot.enabled || !snapshot.hasActiveBand
+        requestAccuracy(target = if (isIdentity) null else CacheKey(snapshot, sampleRateHz, quality))
+    }
+
     /** Reports accuracy for [target] once edits settle. A newer target replaces an older one. */
     private fun requestAccuracy(target: CacheKey?) {
         synchronized(lock) {
@@ -399,15 +413,17 @@ class LinearPhaseKernelManager(
             cache[target]
         } ?: LinearPhaseFirDesigner.design(target.snapshot, target.sampleRateHz, target.quality, computeAchievedError = false)
         val error = achievedError(target, kernel)
-        val report = LinearPhaseAccuracy(target.snapshot, target.quality, error.maxErrorDb, error.frequencyHz)
+        val report = LinearPhaseAccuracy(target.snapshot, target.sampleRateHz, target.quality, error.maxErrorDb, error.frequencyHz)
         val checkPrecise = error.maxErrorDb >= NOTICEABLE_ERROR_DB && target.quality != LinearPhaseQuality.PRECISE
+        if (synchronized(lock) { accuracyTarget != target }) return
+        onAccuracy(report)
+        if (!checkPrecise) return
         synchronized(lock) {
             if (accuracyTarget != target) return
-            if (checkPrecise) {
-                accuracyFuture = scheduleLocked(PRECISE_CHECK_DELAY_MS) { reportPreciseBenefit(target, report) }
+            accuracyFuture = scheduleLocked(PRECISE_CHECK_DELAY_MS, comparisonExecutor) {
+                reportPreciseBenefit(target, report)
             }
         }
-        onAccuracy(report)
     }
 
     /** Designs one Precise kernel to compare. It is never delivered to playback from here. */
@@ -439,8 +455,12 @@ class LinearPhaseKernelManager(
         return error
     }
 
-    private fun scheduleLocked(delayMs: Long, block: () -> Unit): ScheduledFuture<*>? = try {
-        executor.schedule(block, delayMs, TimeUnit.MILLISECONDS)
+    private fun scheduleLocked(
+        delayMs: Long,
+        on: ScheduledExecutorService = executor,
+        block: () -> Unit,
+    ): ScheduledFuture<*>? = try {
+        on.schedule(block, delayMs, TimeUnit.MILLISECONDS)
     } catch (_: java.util.concurrent.RejectedExecutionException) {
         null
     }
@@ -468,6 +488,7 @@ class LinearPhaseKernelManager(
             latestRequest = null
         }
         executor.shutdownNow()
+        comparisonExecutor.shutdownNow()
         LinearPhaseFirDesigner.releaseLargeFftCache()
     }
 

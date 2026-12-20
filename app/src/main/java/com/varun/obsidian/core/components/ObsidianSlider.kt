@@ -3,6 +3,7 @@ package com.varun.obsidian.core.components
 import android.graphics.BlurMaskFilter
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -26,6 +27,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.varun.obsidian.core.utils.PerformanceMode
 
 @Composable
 fun ObsidianSlider(
@@ -48,6 +50,7 @@ fun ObsidianSlider(
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnLiveValueChange by rememberUpdatedState(onLiveValueChange)
     val isLive = onLiveValueChange != null
+    val isStill = isLive && PerformanceMode.isReducedEffects()
 
     fun finishDrag() {
         if (!isDragging) return
@@ -65,7 +68,7 @@ fun ObsidianSlider(
     // Spring animations for a fluid, satisfying feel
     val trackHeight by animateFloatAsState(
         targetValue = if (isDragging) 8f else 3.5f,
-        animationSpec = spring(
+        animationSpec = if (isStill) snap() else spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessLow
         ),
@@ -74,7 +77,7 @@ fun ObsidianSlider(
 
     val thumbRadius by animateFloatAsState(
         targetValue = if (isDragging) 9f else restingThumbRadius.value,
-        animationSpec = spring(
+        animationSpec = if (isStill) snap() else spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessLow
         ),
@@ -84,7 +87,7 @@ fun ObsidianSlider(
     // Animate the actual blur radius for a breathing, dynamic bloom effect
     val blurRadius by animateFloatAsState(
         targetValue = if (isDragging) 24f else 12f,
-        animationSpec = spring(
+        animationSpec = if (isStill) snap() else spring(
             dampingRatio = Spring.DampingRatioNoBouncy, 
             stiffness = Spring.StiffnessLow
         ),
@@ -93,7 +96,7 @@ fun ObsidianSlider(
 
     val glowAlpha by animateFloatAsState(
         targetValue = if (isDragging) 0.8f else 0.4f,
-        animationSpec = spring(
+        animationSpec = if (isStill) snap() else spring(
             dampingRatio = Spring.DampingRatioNoBouncy, 
             stiffness = Spring.StiffnessLow
         ),

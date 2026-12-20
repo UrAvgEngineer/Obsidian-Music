@@ -92,7 +92,7 @@ class PeqModelTest {
     }
 
     private fun accuracy(error: Double, hz: Double, precise: Boolean = false) =
-        LinearPhaseAccuracy(ParametricEqSnapshot.BYPASS, LinearPhaseQuality.BALANCED, error, hz, precise)
+        LinearPhaseAccuracy(ParametricEqSnapshot.BYPASS, 48_000, LinearPhaseQuality.BALANCED, error, hz, precise)
 
     @Test
     fun linearMessageNamesTheBandThatMisses() {
@@ -138,13 +138,18 @@ class PeqModelTest {
 
         val after = bands(band(0, 100f, 6f), band(1, 5_000f, 6f))
         assertTrue(state.setTarget(after, 0, 48_000f))
-        state.startGlide()
-        state.glide(0.5f)
+        val glide = state.startGlide()
+        state.glide(glide, 0.5f)
+        assertEquals("touch finds the dot where it is drawn", 0f, state.asShown(after)[1].gain, 1e-4f)
         assertEquals(0f, state.dotGain(1), 1e-4f)
         assertEquals(6f, state.dotGain(0), 1e-4f)
-        state.glide(1f)
+        state.glide(glide, 1f)
         val fresh = PeqCurveState().apply { setTarget(after, 0, 48_000f); snapToTarget() }
         for (i in fresh.combinedDb.indices) assertEquals(fresh.combinedDb[i], state.combinedDb[i], 1e-3f)
+
+        state.snapToTarget()
+        state.glide(glide, 0f)
+        assertEquals("a finished glide cannot move the curve again", 6f, state.dotGain(1), 1e-4f)
     }
 
     @Test

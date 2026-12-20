@@ -129,7 +129,66 @@ class PeqEditingTest {
         assertEquals(0f, e.bands()[0].gainDb, 0f)
     }
 
+    @Test
+    fun redoShowsTheVersionItChanged() {
+        val e = editor()
+        e.switchTo(PeqSlot.B)
+        e.editBand(0, peak(4f), isFinal = true)
+        e.switchTo(PeqSlot.A)
+        e.undo()
+        assertEquals(PeqSlot.B, e.activeSlot)
+        e.switchTo(PeqSlot.A)
+        e.redo()
+        assertEquals(PeqSlot.B, e.activeSlot)
+        assertEquals(4f, e.bands()[0].gainDb, 0f)
+        e.undo()
+        assertEquals(PeqSlot.B, e.activeSlot)
+        assertFalse(e.bands()[0].enabled)
+    }
+
     // ── Manager ──
+
+    @Test
+    fun aDragCannotWriteAfterTheBandsWereReplaced() {
+        val prefs = FakePrefs()
+        val mgr = manager(prefs)
+        mgr.setPeqBand(1, peak(1f))
+        val json = mgr.exportBackupJson()
+        val replacements = listOf<Pair<String, () -> Unit>>(
+            "switch" to { mgr.selectPeqSlot(mgr.peqEditState.value.slot.other) },
+            "undo" to { mgr.undoPeqEdit() },
+            "copy" to { mgr.copyPeqToOtherSlot() },
+            "flatten" to { mgr.flattenPeqBands() },
+            "import" to { assertTrue(mgr.importBackupJson(json)) },
+            "reset" to { mgr.resetAllSettings() },
+        )
+        for ((i, case) in replacements.withIndex()) {
+            val (name, replace) = case
+            mgr.setPeqBand(1, peak(1f))
+            val epoch = mgr.peqEditState.value.epoch
+            assertTrue(name, mgr.setPeqBand(0, peak(9f + i), isFinal = false, epoch = epoch))
+            replace()
+            val bands = mgr.peqBandStates.value
+            val history = mgr.peqEditState.value
+            assertFalse(name, mgr.setPeqBand(0, peak(8f), isFinal = false, epoch = epoch))
+            assertFalse(name, mgr.setPeqBand(0, peak(8f), isFinal = true, epoch = epoch))
+            assertEquals(name, bands, mgr.peqBandStates.value)
+            assertEquals("$name keeps redo", history, mgr.peqEditState.value)
+            assertEquals(name, bands[0].gain, PeqBandCodec.decode(prefs.memory["peq_bands"] as String)[0].gainDb, 0f)
+        }
+    }
+
+    @Test
+    fun switchingMidDragKeepsTheDragInTheVersionItBeganOn() {
+        val mgr = manager()
+        val epoch = mgr.peqEditState.value.epoch
+        mgr.setPeqBand(0, peak(5f), isFinal = false, epoch = epoch)
+        mgr.selectPeqSlot(PeqSlot.B)
+        mgr.setPeqBand(0, peak(6f), isFinal = true, epoch = epoch)
+        assertFalse(mgr.peqBandStates.value[0].isEnabled)
+        mgr.selectPeqSlot(PeqSlot.A)
+        assertEquals(5f, mgr.peqBandStates.value[0].gain, 0f)
+    }
 
     @Test
     fun draggingSavesOnlyOnceWhenItEnds() {
@@ -310,6 +369,20 @@ class PeqEditingTest {
         assertNotNull(report)
         assertEquals(mgr.peqSnapshot.value, report.snapshot)
         assertEquals(LinearPhaseQuality.BALANCED, report.quality)
+    }
+
+    @Test
+    fun accuracyFollowsTheStreamSampleRate() {
+        val mgr = manager()
+        mgr.setMasterEnabled(true)
+        mgr.setPeqEnabled(true)
+        mgr.setPeqBand(0, peak(4f))
+        mgr.setPeqPhaseMode(PeqPhaseMode.LINEAR)
+        val first = await { mgr.peqLinearAccuracy.value }.sampleRateHz
+        val next = if (first == 96_000) 88_200 else 96_000
+        mgr.registerLinearStreamRate("A", next)
+        assertNull("the old rate's result is dropped", mgr.peqLinearAccuracy.value)
+        assertEquals(next, await { mgr.peqLinearAccuracy.value }.sampleRateHz)
     }
 
     // ── Fakes ──

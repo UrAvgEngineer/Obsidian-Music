@@ -212,6 +212,8 @@ class JadooDspManager @Inject constructor(
         val slot: PeqSlot = PeqSlot.A,
         val canUndo: Boolean = false,
         val canRedo: Boolean = false,
+        /** Pass to [setPeqBand] so a drag cannot outlive a switch, undo or reset. */
+        val epoch: Int = 0,
     )
 
     private val _peqEditState = MutableStateFlow(readPeqEditState())
@@ -282,7 +284,7 @@ class JadooDspManager @Inject constructor(
         onKernelReady = { sr, quality, kernel ->
             linearKernelListener?.invoke(sr, quality, kernel)
         },
-        onAccuracy = { _peqLinearAccuracy.value = it },
+        onAccuracy = { if (it.sampleRateHz == currentLinearTargetRates().first()) _peqLinearAccuracy.value = it },
     )
 
     init {
@@ -305,10 +307,18 @@ class JadooDspManager @Inject constructor(
     }
 
     fun registerLinearStreamRate(slot: String, sampleRateHz: Int) {
+        val before = currentLinearTargetRates().first()
         if (sampleRateHz > 0) {
             activeLinearStreamRates[slot] = sampleRateHz
         } else {
             activeLinearStreamRates.remove(slot)
+        }
+        val after = currentLinearTargetRates().first()
+        if (after == before) return
+        // The match depends on the sample rate, so the old result no longer applies.
+        _peqLinearAccuracy.value = null
+        if (_peqPhaseMode.value == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
+            linearKernelManager.requestAccuracy(_currentPeqSnapshot, after, _peqLinearQuality.value)
         }
     }
 
@@ -453,6 +463,7 @@ class JadooDspManager @Inject constructor(
         _effectiveDeviceType.value = resolveEffectiveDeviceType()
         if (sampleRateChanged) {
             digitalFilterEngine.initialize(context.sampleRateHz)
+            if (_peqLinearAccuracy.value?.sampleRateHz != currentLinearTargetRates().first()) _peqLinearAccuracy.value = null
             if (_peqPhaseMode.value == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
                 linearKernelManager.requestKernelsForRates(
                     snapshot = _currentPeqSnapshot,
@@ -1075,17 +1086,28 @@ class JadooDspManager @Inject constructor(
      *
      * Pass [isFinal] = false while a finger is moving the value: the sound follows at once, but
      * nothing is saved until the call that finishes the gesture.
+     *
+     * @param epoch the [PeqEditState.epoch] a gesture began with. The edit is ignored if the bands
+     *   were replaced since, for example by switching to the other version mid-drag.
+     * @return false when the edit was ignored.
      */
-    fun setPeqBand(index: Int, band: DigitalFilterEngine.FilterBand, isFinal: Boolean = true) {
-        if (index !in 0 until DigitalFilterEngine.MAX_BANDS) return
+    fun setPeqBand(
+        index: Int,
+        band: DigitalFilterEngine.FilterBand,
+        isFinal: Boolean = true,
+        epoch: Int? = null,
+    ): Boolean {
+        if (index !in 0 until DigitalFilterEngine.MAX_BANDS) return false
+        if (epoch != null && epoch != peqEditor.epoch) return false
         val finishesDrag = isFinal && peqEditor.isDragOpen
         val changed = peqEditor.editBand(index, band, isFinal)
-        if (!changed && !finishesDrag) return
+        if (!changed && !finishesDrag) return true
         if (changed) digitalFilterEngine.setBand(index, band)
         if (isFinal) persistPeqBands()
         _peqEditState.value = readPeqEditState()
         publishPeqSnapshot(isDrag = !isFinal)
         _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
+        return true
     }
 
     /** Replaces all bands of the active version as one undo step. */
@@ -1121,7 +1143,7 @@ class JadooDspManager @Inject constructor(
         _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
 
-    private fun readPeqEditState() = PeqEditState(peqEditor.activeSlot, peqEditor.canUndo, peqEditor.canRedo)
+    private fun readPeqEditState() = PeqEditState(peqEditor.activeSlot, peqEditor.canUndo, peqEditor.canRedo, peqEditor.epoch)
 
     /** "peq_bands" always holds the live version, so older app versions still read it. */
     private fun persistPeqBands() {
