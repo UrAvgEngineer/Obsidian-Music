@@ -152,6 +152,13 @@ class LinearPhaseKernel internal constructor(
  */
 object LinearPhaseFirDesigner {
 
+    /** [frequencyHz] is 0 when there is no error to locate. */
+    data class AchievedError(val maxErrorDb: Double, val frequencyHz: Double) {
+        companion object {
+            val NONE = AchievedError(0.0, 0.0)
+        }
+    }
+
     private const val MIN_FFT_MULTIPLIER = 8
     private const val ERROR_GRID_POINTS = 512
     private const val ERROR_FLOOR_DB = -60.0
@@ -488,8 +495,14 @@ object LinearPhaseFirDesigner {
     fun computeAchievedMaxErrorDb(
         snapshot: ParametricEqSnapshot,
         kernel: LinearPhaseKernel,
-    ): Double {
-        if (!snapshot.enabled || !snapshot.hasActiveBand || kernel.isIdentity) return 0.0
+    ): Double = computeAchievedError(snapshot, kernel).maxErrorDb
+
+    /** Largest error of [kernel] against [snapshot], and the frequency where it happens. */
+    fun computeAchievedError(
+        snapshot: ParametricEqSnapshot,
+        kernel: LinearPhaseKernel,
+    ): AchievedError {
+        if (!snapshot.enabled || !snapshot.hasActiveBand || kernel.isIdentity) return AchievedError.NONE
         val sr = DigitalFilterEngine.sanitizeSampleRate(kernel.sampleRateHz.toDouble())
         val nyquistClamp = sr * 0.475
         val b0 = DoubleArray(DigitalFilterEngine.MAX_BANDS)
@@ -526,7 +539,7 @@ object LinearPhaseFirDesigner {
                 .coerceAtMost(nyquistClamp)
             activeCount++
         }
-        if (activeCount == 0 || !hasMagnitudeEffect) return 0.0
+        if (activeCount == 0 || !hasMagnitudeEffect) return AchievedError.NONE
 
         val invHeadroom = if (kernel.headroomGain > 0.0) 1.0 / kernel.headroomGain else 1.0
         val taps = kernel.tapsInternal
@@ -535,6 +548,7 @@ object LinearPhaseFirDesigner {
         val logLo = ln(errLo)
         val logHi = ln(errHi)
         var maxErr = 0.0
+        var maxErrFrequencyHz = 0.0
 
         fun evaluateAt(freqHz: Double) {
             val safeF = freqHz.coerceIn(1.0, sr * 0.499)
@@ -552,7 +566,10 @@ object LinearPhaseFirDesigner {
             val kernelMag = evaluateSymmetricFirMagnitude(taps, freqHz, sr) * invHeadroom
             val kernelDb = 20.0 * log10(kernelMag.coerceAtLeast(1e-12))
             val err = abs(kernelDb - targetDb)
-            if (err.isFinite() && err > maxErr) maxErr = err
+            if (err.isFinite() && err > maxErr) {
+                maxErr = err
+                maxErrFrequencyHz = safeF
+            }
         }
 
         for (s in 0 until ERROR_GRID_POINTS) {
@@ -563,7 +580,7 @@ object LinearPhaseFirDesigner {
             val fc = centerFreqs[i]
             if (fc in errLo..errHi) evaluateAt(fc)
         }
-        return maxErr
+        return AchievedError(maxErr, maxErrFrequencyHz)
     }
 
     /**

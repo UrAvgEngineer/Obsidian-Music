@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.varun.obsidian.core.audio.AudioRouting
+import com.varun.obsidian.core.audio.LinearPhaseAccuracy
 import com.varun.obsidian.core.audio.LinearPhaseKernel
 import com.varun.obsidian.core.audio.LinearPhaseKernelManager
 import com.varun.obsidian.core.audio.LinearPhaseQuality
@@ -204,6 +205,23 @@ class JadooDspManager @Inject constructor(
     val peqEnabled: StateFlow<Boolean> = _peqEnabled.asStateFlow()
     val peqBandStates: StateFlow<List<DigitalFilterEngine.BiquadBandState>> = digitalFilterEngine.bandStates
 
+    private val peqEditor = loadPeqEditor()
+
+    /** Which of the two parametric EQ versions is playing, and what can be undone. */
+    data class PeqEditState(
+        val slot: PeqSlot = PeqSlot.A,
+        val canUndo: Boolean = false,
+        val canRedo: Boolean = false,
+    )
+
+    private val _peqEditState = MutableStateFlow(readPeqEditState())
+    val peqEditState: StateFlow<PeqEditState> = _peqEditState.asStateFlow()
+
+    private val _peqLinearAccuracy = MutableStateFlow<LinearPhaseAccuracy?>(null)
+
+    /** Null until Linear settles. Compare its snapshot and quality with the current ones. */
+    val peqLinearAccuracy: StateFlow<LinearPhaseAccuracy?> = _peqLinearAccuracy.asStateFlow()
+
     private val _peqPhaseMode = MutableStateFlow(loadPeqPhaseMode())
     val peqPhaseMode: StateFlow<PeqPhaseMode> = _peqPhaseMode.asStateFlow()
 
@@ -264,13 +282,13 @@ class JadooDspManager @Inject constructor(
         onKernelReady = { sr, quality, kernel ->
             linearKernelListener?.invoke(sr, quality, kernel)
         },
+        onAccuracy = { _peqLinearAccuracy.value = it },
     )
 
     init {
         digitalFilterEngine.initialize(_routeContext.value.sampleRateHz)
         digitalFilterEngine.enabled = _peqEnabled.value
-        val decodedPeq = PeqBandCodec.decode(prefs.getString("peq_bands", "") ?: "")
-        decodedPeq.forEachIndexed { idx, band -> digitalFilterEngine.setBand(idx, band) }
+        digitalFilterEngine.setBands(peqEditor.bands())
         publishPeqSnapshot(isDrag = false)
         _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
@@ -322,6 +340,7 @@ class JadooDspManager @Inject constructor(
         if (bitPerfectBypass == bypassed) return
         bitPerfectBypass = bypassed
         if (bypassed) {
+            linearKernelManager.cancelAccuracy()
             linearKernelManager.releaseLargeFftCache()
         }
         publishPeqSnapshot(isDrag = false)
@@ -339,6 +358,7 @@ class JadooDspManager @Inject constructor(
                 isDrag = false,
             )
         } else {
+            linearKernelManager.cancelAccuracy()
             linearKernelManager.releaseLargeFftCache()
             _peqPreparing.value = false
             _peqAchievedMaxErrorDb.value = 0.0
@@ -1050,26 +1070,81 @@ class JadooDspManager @Inject constructor(
         _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
 
-    fun setPeqBand(index: Int, band: DigitalFilterEngine.FilterBand) {
+    /**
+     * Changes one band of the active version.
+     *
+     * Pass [isFinal] = false while a finger is moving the value: the sound follows at once, but
+     * nothing is saved until the call that finishes the gesture.
+     */
+    fun setPeqBand(index: Int, band: DigitalFilterEngine.FilterBand, isFinal: Boolean = true) {
         if (index !in 0 until DigitalFilterEngine.MAX_BANDS) return
-        digitalFilterEngine.setBand(index, band)
-        persistPeqBands()
-        publishPeqSnapshot(isDrag = true)
+        val finishesDrag = isFinal && peqEditor.isDragOpen
+        val changed = peqEditor.editBand(index, band, isFinal)
+        if (!changed && !finishesDrag) return
+        if (changed) digitalFilterEngine.setBand(index, band)
+        if (isFinal) persistPeqBands()
+        _peqEditState.value = readPeqEditState()
+        publishPeqSnapshot(isDrag = !isFinal)
         _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
 
-    fun resetPeqBands() {
-        for (i in 0 until DigitalFilterEngine.MAX_BANDS) {
-            digitalFilterEngine.setBand(i, DigitalFilterEngine.defaultBand(i))
-        }
+    /** Replaces all bands of the active version as one undo step. */
+    fun setPeqBands(bands: List<DigitalFilterEngine.FilterBand>) {
+        if (peqEditor.replaceActive(bands)) applyPeqEditor()
+    }
+
+    /** Sets every gain to 0 and keeps frequencies, types, widths and on/off. Can be undone. */
+    fun flattenPeqBands() = setPeqBands(peqEditor.bands().map { it.copy(gainDb = 0f) })
+
+    fun undoPeqEdit() {
+        if (peqEditor.undo()) applyPeqEditor()
+    }
+
+    fun redoPeqEdit() {
+        if (peqEditor.redo()) applyPeqEditor()
+    }
+
+    fun selectPeqSlot(slot: PeqSlot) {
+        if (peqEditor.switchTo(slot)) applyPeqEditor()
+    }
+
+    fun copyPeqToOtherSlot() {
+        if (peqEditor.copyActiveToOther()) applyPeqEditor()
+    }
+
+    /** Makes the active version live with one save and one snapshot. */
+    private fun applyPeqEditor() {
+        digitalFilterEngine.setBands(peqEditor.bands())
         persistPeqBands()
+        _peqEditState.value = readPeqEditState()
         publishPeqSnapshot()
         _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
 
+    private fun readPeqEditState() = PeqEditState(peqEditor.activeSlot, peqEditor.canUndo, peqEditor.canRedo)
+
+    /** "peq_bands" always holds the live version, so older app versions still read it. */
     private fun persistPeqBands() {
-        val list = List(DigitalFilterEngine.MAX_BANDS) { digitalFilterEngine.getBand(it) }
-        prefs.edit().putString("peq_bands", PeqBandCodec.encode(list)).apply()
+        val slot = peqEditor.activeSlot
+        prefs.edit()
+            .putString("peq_bands", PeqBandCodec.encode(peqEditor.bands(slot)))
+            .putString("peq_bands_other", PeqBandCodec.encode(peqEditor.bands(slot.other)))
+            .putString("peq_active_slot", slot.name)
+            .apply()
+    }
+
+    private fun loadPeqEditor(): PeqEditor {
+        val live = PeqBandCodec.decode(prefs.getString("peq_bands", "") ?: "")
+        val otherRaw = prefs.getString("peq_bands_other", "") ?: ""
+        val other = if (otherRaw.isBlank()) live else PeqBandCodec.decode(otherRaw)
+        val slotName = prefs.getString("peq_active_slot", PeqSlot.A.name)
+        val slot = PeqSlot.entries.firstOrNull { it.name == slotName } ?: PeqSlot.A
+        return PeqEditor(
+            bandsA = if (slot == PeqSlot.A) live else other,
+            bandsB = if (slot == PeqSlot.B) live else other,
+            activeSlot = slot,
+            clockMs = { System.nanoTime() / 1_000_000L },
+        )
     }
 
     fun setPreciseGainStaging(enabled: Boolean) {
@@ -1144,9 +1219,11 @@ class JadooDspManager @Inject constructor(
         _peqPreparing.value = false
         _peqAchievedMaxErrorDb.value = 0.0
         digitalFilterEngine.enabled = false
-        for (i in 0 until DigitalFilterEngine.MAX_BANDS) {
-            digitalFilterEngine.setBand(i, DigitalFilterEngine.defaultBand(i))
-        }
+        linearKernelManager.cancelAccuracy()
+        _peqLinearAccuracy.value = null
+        peqEditor.resetToDefaults()
+        digitalFilterEngine.setBands(peqEditor.bands())
+        _peqEditState.value = readPeqEditState()
         _preciseGainStaging.value = true
         publishPeqSnapshot()
 
@@ -1227,6 +1304,8 @@ class JadooDspManager @Inject constructor(
             harmonicExciterIntensity = _harmonicExciterIntensity.value,
             peqEnabled = _peqEnabled.value,
             peqBands = encodedPeq,
+            peqPhaseMode = _peqPhaseMode.value.name,
+            peqLinearQuality = _peqLinearQuality.value.name,
             sbcModeEnabled = _sbcModeEnabled.value,
             deviceType = _deviceType.value.name,
             deviceQualityTier = _deviceQualityTier.value,
@@ -1276,8 +1355,12 @@ class JadooDspManager @Inject constructor(
         _harmonicExciterIntensity.value = quantizeUnit(s.harmonicExciterIntensity)
         _peqEnabled.value = s.peqEnabled
         digitalFilterEngine.enabled = s.peqEnabled
-        decodedPeq.forEachIndexed { idx, band -> digitalFilterEngine.setBand(idx, band) }
+        peqEditor.importActive(decodedPeq)
+        digitalFilterEngine.setBands(peqEditor.bands())
+        _peqEditState.value = readPeqEditState()
         publishPeqSnapshot()
+        LinearPhaseQuality.entries.firstOrNull { it.name == s.peqLinearQuality }?.let(::setPeqLinearQuality)
+        PeqPhaseMode.entries.firstOrNull { it.name == s.peqPhaseMode }?.let(::setPeqPhaseMode)
         _sbcModeEnabled.value = s.sbcModeEnabled
         _deviceType.value = parsedDevice
         _autoDeviceProfile.value = parsedDevice == DeviceType.General && s.deviceType == DeviceType.General.name

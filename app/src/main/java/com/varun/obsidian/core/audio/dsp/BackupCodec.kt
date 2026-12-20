@@ -39,6 +39,8 @@ object BackupCodec {
         s.put("harmonicExciterIntensity", state.harmonicExciterIntensity.toDouble())
         s.put("peqEnabled", state.peqEnabled)
         s.put("peqBands", state.peqBands)
+        state.peqPhaseMode?.let { s.put("peqPhaseMode", it) }
+        state.peqLinearQuality?.let { s.put("peqLinearQuality", it) }
         s.put("sbcModeEnabled", state.sbcModeEnabled)
         s.put("deviceType", state.deviceType)
         s.put("deviceQualityTier", state.deviceQualityTier.toDouble())
@@ -102,6 +104,8 @@ object BackupCodec {
             harmonicExciterIntensity = s.optDouble("harmonicExciterIntensity", 0.5).toFloat(),
             peqEnabled = s.optBoolean("peqEnabled", false),
             peqBands = s.optString("peqBands", ""),
+            peqPhaseMode = s.optString("peqPhaseMode", "").ifEmpty { null },
+            peqLinearQuality = s.optString("peqLinearQuality", "").ifEmpty { null },
             sbcModeEnabled = s.optBoolean("sbcModeEnabled", false),
             deviceType = s.optString("deviceType", "General"),
             deviceQualityTier = s.optDouble("deviceQualityTier", 0.5).toFloat(),

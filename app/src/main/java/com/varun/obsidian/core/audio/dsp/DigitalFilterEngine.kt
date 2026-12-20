@@ -474,6 +474,17 @@ class DigitalFilterEngine {
         }
     }
 
+    /** Configure every band with a single [bandStates] emission. */
+    fun setBands(newBands: List<FilterBand>) {
+        synchronized(lock) {
+            for (i in 0 until MAX_BANDS) {
+                bands[i] = sanitizeBand(newBands.getOrNull(i) ?: defaultBand(i), i)
+                if (bands[i].enabled) calculateCoefficients(i)
+            }
+            _bandStates.value = List(MAX_BANDS) { bands[it].toState(it) }
+        }
+    }
+
     /** Get current band configuration */
     fun getBand(index: Int): FilterBand {
         if (index !in 0 until MAX_BANDS) return FilterBand()

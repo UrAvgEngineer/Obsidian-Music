@@ -16,6 +16,19 @@ enum class PeqPhaseMode {
 }
 
 /**
+ * How closely the Linear filter follows the requested curve, for one exact set of settings.
+ * Compare [snapshot] and [quality] with the current settings before showing it.
+ */
+data class LinearPhaseAccuracy(
+    val snapshot: ParametricEqSnapshot,
+    val quality: LinearPhaseQuality,
+    val maxErrorDb: Double,
+    val worstFrequencyHz: Double,
+    /** True once [LinearPhaseQuality.PRECISE] is known to at least halve the error. */
+    val preciseClearlyHelps: Boolean = false,
+)
+
+/**
  * Manages background linear-phase FIR kernel design, latest-only coalescing,
  * and a small bounded LRU cache shared by both player sinks.
  *
@@ -30,6 +43,7 @@ class LinearPhaseKernelManager(
     private val settleDelayMs: Long = DEFAULT_SETTLE_DELAY_MS,
     private val onStateChanged: (preparing: Boolean, achievedMaxErrorDb: Double) -> Unit = { _, _ -> },
     private val onKernelReady: (sampleRateHz: Int, quality: LinearPhaseQuality, kernel: LinearPhaseKernel) -> Unit = { _, _, _ -> },
+    private val onAccuracy: (LinearPhaseAccuracy) -> Unit = {},
 ) {
     data class CacheKey(
         val snapshot: ParametricEqSnapshot,
@@ -52,7 +66,10 @@ class LinearPhaseKernelManager(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, LinearPhaseKernel>?): Boolean =
             size > maxCacheEntries
     }
-    private val errorCache = HashMap<CacheKey, Double>()
+    private val errorCache = boundedMap<Double>()
+    private val accuracyCache = boundedMap<LinearPhaseFirDesigner.AchievedError>()
+    private var accuracyTarget: CacheKey? = null
+    private var accuracyFuture: ScheduledFuture<*>? = null
     private val identityCache = HashMap<Pair<Int, LinearPhaseQuality>, LinearPhaseKernel>()
     private val lastDeliveredGenByTarget = HashMap<Pair<Int, LinearPhaseQuality>, Long>()
     private val requestedRatesForActive = HashSet<Int>()
@@ -231,6 +248,10 @@ class LinearPhaseKernelManager(
         val isIdentity = !snapshot.enabled || !snapshot.hasActiveBand
         val gen = generation.incrementAndGet()
 
+        requestAccuracy(
+            target = if (isIdentity) null else CacheKey(snapshot, primaryRates.first(), quality),
+        )
+
         if (isIdentity) {
             val cachedDeliveries = ArrayList<Pair<Int, LinearPhaseKernel>>()
             var needsBuild = false
@@ -358,11 +379,78 @@ class LinearPhaseKernelManager(
         }
     }
 
+    /** Stops any pending accuracy report, for example when Linear mode is turned off. */
+    fun cancelAccuracy() = requestAccuracy(target = null)
+
+    /** Reports accuracy for [target] once edits settle. A newer target replaces an older one. */
+    private fun requestAccuracy(target: CacheKey?) {
+        synchronized(lock) {
+            accuracyTarget = target
+            accuracyFuture?.cancel(false)
+            accuracyFuture = null
+            if (target == null || isShutdown) return
+            accuracyFuture = scheduleLocked(settleDelayMs) { reportAccuracy(target) }
+        }
+    }
+
+    private fun reportAccuracy(target: CacheKey) {
+        val kernel = synchronized(lock) {
+            if (accuracyTarget != target) return
+            cache[target]
+        } ?: LinearPhaseFirDesigner.design(target.snapshot, target.sampleRateHz, target.quality, computeAchievedError = false)
+        val error = achievedError(target, kernel)
+        val report = LinearPhaseAccuracy(target.snapshot, target.quality, error.maxErrorDb, error.frequencyHz)
+        val checkPrecise = error.maxErrorDb >= NOTICEABLE_ERROR_DB && target.quality != LinearPhaseQuality.PRECISE
+        synchronized(lock) {
+            if (accuracyTarget != target) return
+            if (checkPrecise) {
+                accuracyFuture = scheduleLocked(PRECISE_CHECK_DELAY_MS) { reportPreciseBenefit(target, report) }
+            }
+        }
+        onAccuracy(report)
+    }
+
+    /** Designs one Precise kernel to compare. It is never delivered to playback from here. */
+    private fun reportPreciseBenefit(target: CacheKey, report: LinearPhaseAccuracy) {
+        val preciseKey = target.copy(quality = LinearPhaseQuality.PRECISE)
+        val cached = synchronized(lock) {
+            if (accuracyTarget != target) return
+            cache[preciseKey]
+        }
+        val kernel = cached ?: LinearPhaseFirDesigner.design(
+            preciseKey.snapshot,
+            preciseKey.sampleRateHz,
+            preciseKey.quality,
+            computeAchievedError = false,
+        )
+        val helps = achievedError(preciseKey, kernel).maxErrorDb <= report.maxErrorDb / 2.0
+        if (helps && synchronized(lock) { accuracyTarget == target }) {
+            onAccuracy(report.copy(preciseClearlyHelps = true))
+        }
+    }
+
+    private fun achievedError(key: CacheKey, kernel: LinearPhaseKernel): LinearPhaseFirDesigner.AchievedError {
+        synchronized(lock) { accuracyCache[key] }?.let { return it }
+        val error = LinearPhaseFirDesigner.computeAchievedError(key.snapshot, kernel)
+        synchronized(lock) {
+            accuracyCache[key] = error
+            errorCache[key] = error.maxErrorDb
+        }
+        return error
+    }
+
+    private fun scheduleLocked(delayMs: Long, block: () -> Unit): ScheduledFuture<*>? = try {
+        executor.schedule(block, delayMs, TimeUnit.MILLISECONDS)
+    } catch (_: java.util.concurrent.RejectedExecutionException) {
+        null
+    }
+
     /** Clears cached EQ kernels (retains identity kernels for zero-stall bypass). */
     fun clearCache() {
         synchronized(lock) {
             cache.clear()
             errorCache.clear()
+            accuracyCache.clear()
         }
     }
 
@@ -374,6 +462,7 @@ class LinearPhaseKernelManager(
     fun shutdown() {
         synchronized(lock) {
             isShutdown = true
+            accuracyTarget = null
             settleFuture?.cancel(false)
             settleFuture = null
             latestRequest = null
@@ -412,7 +501,7 @@ class LinearPhaseKernelManager(
                 }
 
                 // Compute error on the kernel already playing: NO redesign and NO extra crossfade.
-                val errDb = LinearPhaseFirDesigner.computeAchievedMaxErrorDb(snapshot, kernel)
+                val errDb = achievedError(key, kernel).maxErrorDb
                 if (generation.get() != gen) return@schedule
                 synchronized(lock) {
                     errorCache[key] = errDb
@@ -541,5 +630,15 @@ class LinearPhaseKernelManager(
     companion object {
         const val DEFAULT_MAX_CACHE_ENTRIES = 12
         const val DEFAULT_SETTLE_DELAY_MS = 250L
+
+        /** Errors below this are treated as a match. */
+        const val NOTICEABLE_ERROR_DB = 0.5
+        private const val PRECISE_CHECK_DELAY_MS = 500L
+        private const val MAX_ERROR_ENTRIES = 32
+
+        private fun <V> boundedMap() = object : LinkedHashMap<CacheKey, V>(MAX_ERROR_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, V>?): Boolean =
+                size > MAX_ERROR_ENTRIES
+        }
     }
 }

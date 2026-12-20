@@ -430,7 +430,7 @@ fun EqualizerScreen(
                                 bands = peqBandStates,
                                 onEnabledChange = { dspManager.setPeqEnabled(it) },
                                 onUpdateBand = { idx, band -> dspManager.setPeqBand(idx, band) },
-                                onResetAll = { dspManager.resetPeqBands() }
+                                onResetAll = { dspManager.flattenPeqBands() }
                             )
 
                             EqCardContainer {

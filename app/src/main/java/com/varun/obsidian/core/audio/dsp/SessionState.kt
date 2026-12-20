@@ -30,6 +30,9 @@ data class SessionState(
     // Parametric EQ
     val peqEnabled: Boolean = false,
     val peqBands: String = "",
+    /** Null when a backup has no value: the current setting is then kept. */
+    val peqPhaseMode: String? = null,
+    val peqLinearQuality: String? = null,
     // SBC Enhancement
     val sbcModeEnabled: Boolean = false,
     // Device type & quality tier
