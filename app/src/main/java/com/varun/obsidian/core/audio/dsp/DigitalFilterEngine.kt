@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
@@ -77,35 +78,58 @@ class DigitalFilterEngine {
             q = band.q.takeIf(Float::isFinite)?.coerceIn(MIN_Q, MAX_Q) ?: 1f
         )
 
+        data class BiquadCoefficients(
+            val b0: Double,
+            val b1: Double,
+            val b2: Double,
+            val a1: Double,
+            val a2: Double,
+        ) {
+            companion object {
+                val IDENTITY = BiquadCoefficients(1.0, 0.0, 0.0, 0.0, 0.0)
+            }
+        }
+
         fun evaluateMagnitudeResponseDb(
-            b0: Float, b1: Float, b2: Float,
-            a1: Float, a2: Float,
-            frequencyHz: Float, sampleRateHz: Float
-        ): Float {
-            if (!sampleRateHz.isFinite() || sampleRateHz <= 0f || !frequencyHz.isFinite()) return 0f
-            val safeFrequency = frequencyHz.coerceIn(1f, sampleRateHz * 0.499f)
+            b0: Double, b1: Double, b2: Double,
+            a1: Double, a2: Double,
+            frequencyHz: Double, sampleRateHz: Double
+        ): Double {
+            if (!sampleRateHz.isFinite() || sampleRateHz <= 0.0 || !frequencyHz.isFinite()) return 0.0
+            val safeFrequency = frequencyHz.coerceIn(1.0, sampleRateHz * 0.499)
             val w = 2.0 * PI * safeFrequency / sampleRateHz
-            val cW = cos(w); val sW = sin(w)
-            val c2W = cos(2.0 * w); val s2W = sin(2.0 * w)
-            val nr = b0.toDouble() + b1 * cW + b2 * c2W
+            val cW = cos(w)
+            val sW = sin(w)
+            val c2W = 2.0 * cW * cW - 1.0
+            val s2W = 2.0 * sW * cW
+            val nr = b0 + b1 * cW + b2 * c2W
             val ni = b1 * sW + b2 * s2W
             val dr = 1.0 + a1 * cW + a2 * c2W
             val di = a1 * sW + a2 * s2W
             val denominatorPower = dr * dr + di * di
-            val hPow2 = if (denominatorPower.isFinite() && denominatorPower > 1e-20) {
+            val hPow2 = if (denominatorPower.isFinite() && denominatorPower > 1e-24) {
                 (nr * nr + ni * ni) / denominatorPower
             } else Double.NaN
             return if (hPow2.isFinite() && hPow2 >= 0.0) {
-                (10.0 * log10(hPow2.coerceAtLeast(1e-12))).toFloat()
-                    .takeIf(Float::isFinite) ?: 0f
-            } else 0f
+                val db = 10.0 * log10(hPow2.coerceAtLeast(1e-12))
+                if (db.isFinite()) db else 0.0
+            } else 0.0
         }
+
+        fun evaluateMagnitudeResponseDb(
+            b0: Float, b1: Float, b2: Float,
+            a1: Float, a2: Float,
+            frequencyHz: Float, sampleRateHz: Float
+        ): Float = evaluateMagnitudeResponseDb(
+            b0.toDouble(), b1.toDouble(), b2.toDouble(),
+            a1.toDouble(), a2.toDouble(),
+            frequencyHz.toDouble(), sampleRateHz.toDouble()
+        ).toFloat()
 
         /**
          * Exact response used by both the engine and the UI graph. Keeping one
          * implementation prevents the graph from promising a shape that the
-         * live PEQ mapper does not produce (previously Notch/BandPass/AllPass
-         * all drew as flat even though the engine evaluated them differently).
+         * live PEQ engine does not produce.
          */
         fun evaluateBandMagnitudeResponseDb(
             band: BiquadBandState,
@@ -113,16 +137,16 @@ class DigitalFilterEngine {
             sampleRateHz: Float = DEFAULT_SAMPLE_RATE_HZ
         ): Float {
             if (!band.isEnabled) return 0f
-            val sanitized = sanitizeBand(
+            val sanitizedRate = sanitizeSampleRate(sampleRateHz.toDouble())
+            val coefficients = coefficientsFor(
                 FilterBand(true, band.type, band.frequency, band.gain, band.q),
-                band.index
+                sanitizedRate
             )
-            val coefficients = coefficientsFor(sanitized, sanitizeSampleRate(sampleRateHz))
             return evaluateMagnitudeResponseDb(
                 coefficients.b0, coefficients.b1, coefficients.b2,
                 coefficients.a1, coefficients.a2,
-                frequencyHz, sanitizeSampleRate(sampleRateHz)
-            )
+                frequencyHz.toDouble(), sanitizedRate
+            ).toFloat()
         }
 
         fun evaluateCombinedMagnitudeResponseDb(
@@ -133,87 +157,180 @@ class DigitalFilterEngine {
             evaluateBandMagnitudeResponseDb(it, frequencyHz, sampleRateHz).toDouble()
         }.toFloat().takeIf(Float::isFinite) ?: 0f
 
-        private data class Coefficients(
-            val b0: Float,
-            val b1: Float,
-            val b2: Float,
-            val a1: Float,
-            val a2: Float
-        )
+        /**
+         * Zero-allocation double-precision biquad coefficient computation (RBJ Audio EQ Cookbook).
+         * Writes normalized coefficients into the destination arrays at [index].
+         */
+        fun computeCoefficientsInto(
+            type: FilterType,
+            rawFrequencyHz: Float,
+            rawGainDb: Float,
+            rawQ: Float,
+            rawSampleRateHz: Double,
+            outB0: DoubleArray,
+            outB1: DoubleArray,
+            outB2: DoubleArray,
+            outA1: DoubleArray,
+            outA2: DoubleArray,
+            index: Int,
+        ) {
+            val sampleRate = sanitizeSampleRate(rawSampleRateHz)
+            val safeFreq = (rawFrequencyHz.takeIf(Float::isFinite)?.toDouble() ?: 1_000.0)
+                .coerceIn(MIN_FREQUENCY_HZ.toDouble(), MAX_FREQUENCY_HZ.toDouble())
+                .coerceAtMost(sampleRate * 0.475)
+            val safeGainDb = (rawGainDb.takeIf(Float::isFinite)?.toDouble() ?: 0.0)
+                .coerceIn(MIN_GAIN_DB.toDouble(), MAX_GAIN_DB.toDouble())
+            val safeQ = (rawQ.takeIf(Float::isFinite)?.toDouble() ?: 1.0)
+                .coerceIn(MIN_Q.toDouble(), MAX_Q.toDouble())
 
-        private fun sanitizeSampleRate(value: Float): Float =
-            value.takeIf { it.isFinite() && it in 8_000f..384_000f } ?: DEFAULT_SAMPLE_RATE_HZ
+            val w0 = 2.0 * PI * safeFreq / sampleRate
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / (2.0 * safeQ)
+            val a = 10.0.pow(safeGainDb / 40.0)
 
-        private fun coefficientsFor(rawBand: FilterBand, rawSampleRate: Float): Coefficients {
-            val sampleRate = sanitizeSampleRate(rawSampleRate)
-            val band = sanitizeBand(rawBand).let {
-                it.copy(frequencyHz = it.frequencyHz.coerceAtMost(sampleRate * 0.475f))
-            }
-            val w0 = (2.0 * PI * band.frequencyHz / sampleRate).toFloat()
-            val cosW0 = cos(w0.toDouble()).toFloat()
-            val sinW0 = sin(w0.toDouble()).toFloat()
-            val alpha = sinW0 / (2f * band.q)
-            val a = 10f.pow(band.gainDb / 40f)
+            val b0: Double
+            val b1: Double
+            val b2: Double
+            val a0: Double
+            val a1: Double
+            val a2: Double
 
-            val b0: Float
-            val b1: Float
-            val b2: Float
-            val a0: Float
-            val a1: Float
-            val a2: Float
-
-            when (band.type) {
+            when (type) {
                 FilterType.Peak -> {
-                    b0 = 1f + alpha * a; b1 = -2f * cosW0; b2 = 1f - alpha * a
-                    a0 = 1f + alpha / a; a1 = -2f * cosW0; a2 = 1f - alpha / a
+                    b0 = 1.0 + alpha * a; b1 = -2.0 * cosW0; b2 = 1.0 - alpha * a
+                    a0 = 1.0 + alpha / a; a1 = -2.0 * cosW0; a2 = 1.0 - alpha / a
                 }
                 FilterType.LowShelf -> {
-                    val sqrtA = sqrt(a); val twoSqrtAAlpha = 2f * sqrtA * alpha
-                    b0 = a * ((a + 1f) - (a - 1f) * cosW0 + twoSqrtAAlpha)
-                    b1 = 2f * a * ((a - 1f) - (a + 1f) * cosW0)
-                    b2 = a * ((a + 1f) - (a - 1f) * cosW0 - twoSqrtAAlpha)
-                    a0 = (a + 1f) + (a - 1f) * cosW0 + twoSqrtAAlpha
-                    a1 = -2f * ((a - 1f) + (a + 1f) * cosW0)
-                    a2 = (a + 1f) + (a - 1f) * cosW0 - twoSqrtAAlpha
+                    val sqrtA = sqrt(a); val twoSqrtAAlpha = 2.0 * sqrtA * alpha
+                    b0 = a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)
+                    b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)
+                    b2 = a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)
+                    a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
+                    a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
+                    a2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha
                 }
                 FilterType.HighShelf -> {
-                    val sqrtA = sqrt(a); val twoSqrtAAlpha = 2f * sqrtA * alpha
-                    b0 = a * ((a + 1f) + (a - 1f) * cosW0 + twoSqrtAAlpha)
-                    b1 = -2f * a * ((a - 1f) + (a + 1f) * cosW0)
-                    b2 = a * ((a + 1f) + (a - 1f) * cosW0 - twoSqrtAAlpha)
-                    a0 = (a + 1f) - (a - 1f) * cosW0 + twoSqrtAAlpha
-                    a1 = 2f * ((a - 1f) - (a + 1f) * cosW0)
-                    a2 = (a + 1f) - (a - 1f) * cosW0 - twoSqrtAAlpha
+                    val sqrtA = sqrt(a); val twoSqrtAAlpha = 2.0 * sqrtA * alpha
+                    b0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
+                    b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
+                    b2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)
+                    a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+                    a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
+                    a2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
                 }
                 FilterType.LowPass -> {
-                    b0 = (1f - cosW0) / 2f; b1 = 1f - cosW0; b2 = b0
-                    a0 = 1f + alpha; a1 = -2f * cosW0; a2 = 1f - alpha
+                    b0 = (1.0 - cosW0) * 0.5; b1 = 1.0 - cosW0; b2 = b0
+                    a0 = 1.0 + alpha; a1 = -2.0 * cosW0; a2 = 1.0 - alpha
                 }
                 FilterType.HighPass -> {
-                    b0 = (1f + cosW0) / 2f; b1 = -(1f + cosW0); b2 = b0
-                    a0 = 1f + alpha; a1 = -2f * cosW0; a2 = 1f - alpha
+                    b0 = (1.0 + cosW0) * 0.5; b1 = -(1.0 + cosW0); b2 = b0
+                    a0 = 1.0 + alpha; a1 = -2.0 * cosW0; a2 = 1.0 - alpha
                 }
                 FilterType.BandPass -> {
-                    b0 = alpha; b1 = 0f; b2 = -alpha
-                    a0 = 1f + alpha; a1 = -2f * cosW0; a2 = 1f - alpha
+                    b0 = alpha; b1 = 0.0; b2 = -alpha
+                    a0 = 1.0 + alpha; a1 = -2.0 * cosW0; a2 = 1.0 - alpha
                 }
                 FilterType.Notch -> {
-                    b0 = 1f; b1 = -2f * cosW0; b2 = 1f
-                    a0 = 1f + alpha; a1 = -2f * cosW0; a2 = 1f - alpha
+                    b0 = 1.0; b1 = -2.0 * cosW0; b2 = 1.0
+                    a0 = 1.0 + alpha; a1 = -2.0 * cosW0; a2 = 1.0 - alpha
                 }
                 FilterType.AllPass -> {
-                    b0 = 1f - alpha; b1 = -2f * cosW0; b2 = 1f + alpha
-                    a0 = 1f + alpha; a1 = -2f * cosW0; a2 = 1f - alpha
+                    b0 = 1.0 - alpha; b1 = -2.0 * cosW0; b2 = 1.0 + alpha
+                    a0 = 1.0 + alpha; a1 = -2.0 * cosW0; a2 = 1.0 - alpha
                 }
             }
 
-            if (!a0.isFinite() || kotlin.math.abs(a0) < 1e-9f) {
-                return Coefficients(1f, 0f, 0f, 0f, 0f)
+            if (!a0.isFinite() || abs(a0) < 1e-12) {
+                outB0[index] = 1.0; outB1[index] = 0.0; outB2[index] = 0.0
+                outA1[index] = 0.0; outA2[index] = 0.0
+                return
             }
-            val result = Coefficients(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-            return if (listOf(result.b0, result.b1, result.b2, result.a1, result.a2).all(Float::isFinite)) {
-                result
-            } else Coefficients(1f, 0f, 0f, 0f, 0f)
+            val nb0 = b0 / a0
+            val nb1 = b1 / a0
+            val nb2 = b2 / a0
+            val na1 = a1 / a0
+            val na2 = a2 / a0
+            if (nb0.isFinite() && nb1.isFinite() && nb2.isFinite() && na1.isFinite() && na2.isFinite()) {
+                outB0[index] = nb0; outB1[index] = nb1; outB2[index] = nb2
+                outA1[index] = na1; outA2[index] = na2
+            } else {
+                outB0[index] = 1.0; outB1[index] = 0.0; outB2[index] = 0.0
+                outA1[index] = 0.0; outA2[index] = 0.0
+            }
+        }
+
+        /**
+         * Returns the largest positive combined magnitude peak in dB (never negative / never boosts),
+         * evaluated on a dense logarithmic grid plus every enabled band's center frequency.
+         * Zero heap allocation.
+         */
+        fun computePeakPositiveGainDb(
+            b0: DoubleArray,
+            b1: DoubleArray,
+            b2: DoubleArray,
+            a1: DoubleArray,
+            a2: DoubleArray,
+            centerFrequenciesHz: DoubleArray,
+            bandCount: Int,
+            sampleRateHz: Double,
+            gridPoints: Int = 512,
+        ): Double {
+            if (bandCount <= 0 || !sampleRateHz.isFinite() || sampleRateHz <= 0.0) return 0.0
+            val nyquistLimit = sampleRateHz * 0.499
+            val loHz = 10.0.coerceAtMost(nyquistLimit)
+            val hiHz = nyquistLimit.coerceAtLeast(loHz)
+            val logLo = ln(loHz)
+            val logHi = ln(hiHz)
+            val steps = gridPoints.coerceAtLeast(2)
+            var maxDb = 0.0
+
+            for (s in 0 until steps) {
+                val t = s.toDouble() / (steps - 1)
+                val f = exp(logLo + (logHi - logLo) * t)
+                var totalDb = 0.0
+                for (i in 0 until bandCount) {
+                    totalDb += evaluateMagnitudeResponseDb(b0[i], b1[i], b2[i], a1[i], a2[i], f, sampleRateHz)
+                }
+                if (totalDb.isFinite() && totalDb > maxDb) maxDb = totalDb
+            }
+            for (i in 0 until bandCount) {
+                val f = centerFrequenciesHz[i].coerceIn(1.0, nyquistLimit)
+                var totalDb = 0.0
+                for (j in 0 until bandCount) {
+                    totalDb += evaluateMagnitudeResponseDb(b0[j], b1[j], b2[j], a1[j], a2[j], f, sampleRateHz)
+                }
+                if (totalDb.isFinite() && totalDb > maxDb) maxDb = totalDb
+            }
+            return maxDb
+        }
+
+        fun sanitizeSampleRate(value: Double): Double =
+            value.takeIf { it.isFinite() && it in 8_000.0..384_000.0 } ?: DEFAULT_SAMPLE_RATE_HZ.toDouble()
+
+        private fun sanitizeSampleRate(value: Float): Float =
+            sanitizeSampleRate(value.toDouble()).toFloat()
+
+        fun coefficientsFor(rawBand: FilterBand, rawSampleRate: Double): BiquadCoefficients {
+            val outB0 = DoubleArray(1)
+            val outB1 = DoubleArray(1)
+            val outB2 = DoubleArray(1)
+            val outA1 = DoubleArray(1)
+            val outA2 = DoubleArray(1)
+            computeCoefficientsInto(
+                type = rawBand.type,
+                rawFrequencyHz = rawBand.frequencyHz,
+                rawGainDb = rawBand.gainDb,
+                rawQ = rawBand.q,
+                rawSampleRateHz = rawSampleRate,
+                outB0 = outB0,
+                outB1 = outB1,
+                outB2 = outB2,
+                outA1 = outA1,
+                outA2 = outA2,
+                index = 0,
+            )
+            return BiquadCoefficients(outB0[0], outB1[0], outB2[0], outA1[0], outA2[0])
         }
     }
 
@@ -253,11 +370,11 @@ class DigitalFilterEngine {
 
     /** Internal biquad state for Direct Form II Transposed */
     private class BiquadProcessor {
-        var b0 = 1f; var b1 = 0f; var b2 = 0f
-        var a1 = 0f; var a2 = 0f
-        var z1 = 0f; var z2 = 0f
+        var b0 = 1.0; var b1 = 0.0; var b2 = 0.0
+        var a1 = 0.0; var a2 = 0.0
+        var z1 = 0.0; var z2 = 0.0
 
-        fun reset() { z1 = 0f; z2 = 0f }
+        fun reset() { z1 = 0.0; z2 = 0.0 }
     }
 
     // ── State ────────────────────────────────────────────────────────
@@ -388,7 +505,7 @@ class DigitalFilterEngine {
                 val proc = processors[i]
                 totalDb += evaluateMagnitudeResponseDb(
                     proc.b0, proc.b1, proc.b2, proc.a1, proc.a2,
-                    freqHz, sampleRate
+                    freqHz.toDouble(), sampleRate.toDouble()
                 )
             }
         }
@@ -495,7 +612,7 @@ class DigitalFilterEngine {
 
     private fun calculateCoefficients(index: Int) {
         val proc = processors[index]
-        val coefficients = coefficientsFor(bands[index], sampleRate)
+        val coefficients = coefficientsFor(bands[index], sampleRate.toDouble())
         proc.b0 = coefficients.b0
         proc.b1 = coefficients.b1
         proc.b2 = coefficients.b2

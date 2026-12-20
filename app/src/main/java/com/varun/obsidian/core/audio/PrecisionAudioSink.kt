@@ -116,7 +116,7 @@ class PrecisionAudioSink(
         outputByteBuffer.flip()
         audioBlock.clear()
         if (isPrecisionActive) {
-            dspChain.flush()
+            dspChain.flushForReconfigure()
         }
 
         if (shouldActivatePrecision(inputFormat)) {
@@ -172,6 +172,7 @@ class PrecisionAudioSink(
         }
 
         // Fallback / legacy mode: forward configuration unchanged.
+        dspChain.parametricEq.flush()
         isPrecisionActive = false
         inputPcmEncoding = null
         targetOutputEncoding = null
@@ -563,6 +564,7 @@ class PrecisionAudioSink(
         isBitPerfectEnabled() &&
             inEncoding == outEncoding &&
             !dspChain.spatial.enabled &&
+            !dspChain.parametricEq.isActiveOrFading &&
             !dspChain.transition.isFiltering &&
             dspChain.loudness.isZeroGainParked()
 

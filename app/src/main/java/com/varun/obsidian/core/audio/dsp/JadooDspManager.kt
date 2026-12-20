@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.varun.obsidian.core.audio.AudioRouting
+import com.varun.obsidian.core.audio.ParametricEqBand
+import com.varun.obsidian.core.audio.ParametricEqSnapshot
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -219,12 +221,56 @@ class JadooDspManager @Inject constructor(
     private val _netPreEqCurveDb = MutableStateFlow(FloatArray(EqBands.count))
     val netPreEqCurveDb: StateFlow<FloatArray> = _netPreEqCurveDb.asStateFlow()
 
+    @Volatile
+    private var bitPerfectBypass: Boolean = false
+
+    @Volatile
+    private var _currentPeqSnapshot: ParametricEqSnapshot = ParametricEqSnapshot.BYPASS
+    val currentPeqSnapshot: ParametricEqSnapshot
+        get() = _currentPeqSnapshot
+
+    private val _peqSnapshot = MutableStateFlow(ParametricEqSnapshot.BYPASS)
+    val peqSnapshot: StateFlow<ParametricEqSnapshot> = _peqSnapshot.asStateFlow()
+
+    @Volatile
+    private var peqSnapshotListener: ((ParametricEqSnapshot) -> Unit)? = null
+
     init {
         digitalFilterEngine.initialize(_routeContext.value.sampleRateHz)
         digitalFilterEngine.enabled = _peqEnabled.value
         val decodedPeq = PeqBandCodec.decode(prefs.getString("peq_bands", "") ?: "")
         decodedPeq.forEachIndexed { idx, band -> digitalFilterEngine.setBand(idx, band) }
-        _netPreEqCurveDb.value = computeNetPreEqGains()
+        publishPeqSnapshot()
+        _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
+    }
+
+    fun setPeqSnapshotListener(listener: ((ParametricEqSnapshot) -> Unit)?) {
+        peqSnapshotListener = listener
+        listener?.invoke(_currentPeqSnapshot)
+    }
+
+    fun setBitPerfectBypass(bypassed: Boolean) {
+        if (bitPerfectBypass == bypassed) return
+        bitPerfectBypass = bypassed
+        publishPeqSnapshot()
+    }
+
+    private fun publishPeqSnapshot() {
+        val bands = List(DigitalFilterEngine.MAX_BANDS) { idx ->
+            val band = digitalFilterEngine.getBand(idx)
+            ParametricEqBand(
+                enabled = band.enabled,
+                type = band.type,
+                frequencyHz = band.frequencyHz,
+                gainDb = band.gainDb,
+                q = band.q,
+            )
+        }
+        val active = _masterEnabled.value && _peqEnabled.value && !bitPerfectBypass
+        val snapshot = ParametricEqSnapshot.of(enabled = active, bands = bands)
+        _currentPeqSnapshot = snapshot
+        _peqSnapshot.value = snapshot
+        peqSnapshotListener?.invoke(snapshot)
     }
 
     // ── Session & Route Attachment ──
@@ -234,7 +280,7 @@ class JadooDspManager @Inject constructor(
         if (!shouldAttachHardwareEffect(_masterEnabled.value)) {
             activeSessionId = sessionId
             _activeSessionIdState.value = sessionId
-            _netPreEqCurveDb.value = computeNetPreEqGains()
+            _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
             if (dspEngine.dynamicsProcessing != null || DspEngine.latestAttachedState != null || _isAttached.value) {
                 dspEngine.release()
                 _isAttached.value = false
@@ -280,7 +326,7 @@ class JadooDspManager @Inject constructor(
         when {
             activeSessionId > 0 && needsFullReattach -> reapplyDspPipeline()
             activeSessionId > 0 && (volumeChanged || sampleRateChanged || routeKindChanged) -> applyLivePreEqAndHeadroom()
-            else -> _netPreEqCurveDb.value = computeNetPreEqGains()
+            else -> _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
         }
     }
 
@@ -297,8 +343,8 @@ class JadooDspManager @Inject constructor(
     }
 
     private fun reapplyDspPipeline() {
-        val netGains = computeNetPreEqGains()
-        _netPreEqCurveDb.value = netGains
+        val hardwareGains = computeHardwarePreEqGains()
+        _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
         if (activeSessionId <= 0) {
             _isAttached.value = false
             return
@@ -326,7 +372,7 @@ class JadooDspManager @Inject constructor(
 
             val attached = dspEngine.attach(
                 sessionId = activeSessionId,
-                initialGains = netGains,
+                initialGains = hardwareGains,
                 initialPreGainDb = _preGainDb.value,
                 initialPostGainDb = _postGainDb.value,
                 initialMasterEnabled = _masterEnabled.value,
@@ -411,6 +457,7 @@ class JadooDspManager @Inject constructor(
         loudness: FloatArray?,
         crossfeedEffectiveStrength: Float,
         sbcActive: Boolean,
+        includePeq: Boolean,
     ): Float {
         var g = _bandGains.value.getOrNull(index) ?: 0f
         g += effectiveDevice.correctionDb(index, _deviceQualityTier.value)
@@ -431,7 +478,7 @@ class JadooDspManager @Inject constructor(
         if (sbcActive) {
             g += SbcEngine.conditioningCurveDb.getOrNull(index) ?: 0f
         }
-        if (_peqEnabled.value && digitalFilterEngine.hasActiveBand()) {
+        if (includePeq && _peqEnabled.value && digitalFilterEngine.hasActiveBand()) {
             val loHz = if (index == 0) 20f else EqBands.cutoffFrequencies[index - 1]
             val hiHz = EqBands.cutoffFrequencies[index]
             g += digitalFilterEngine.evaluateBandPeakDb(loHz, hiHz)
@@ -439,7 +486,8 @@ class JadooDspManager @Inject constructor(
         return g.coerceIn(-15f, 15f)
     }
 
-    private fun computeNetPreEqGains(): FloatArray {
+    /** Gains sent to DynamicsProcessing PreEQ. Excludes PEQ so it is never applied twice. */
+    internal fun computeHardwarePreEqGains(): FloatArray {
         val effectiveDevice = resolveEffectiveDeviceType()
         val loudness = currentLoudnessCompensation()
         val crossfeedAllowed = effectiveDevice != DeviceType.CompactSpeaker && effectiveDevice != DeviceType.HomeSpeaker
@@ -449,14 +497,29 @@ class JadooDspManager @Inject constructor(
         val sbcActive = _sbcModeEnabled.value && _routeContext.value.isBluetooth
 
         return FloatArray(EqBands.count) { i ->
-            computeBandNetGain(i, effectiveDevice, loudness, crossfeedStrength, sbcActive)
+            computeBandNetGain(i, effectiveDevice, loudness, crossfeedStrength, sbcActive, includePeq = false)
+        }
+    }
+
+    /** Combined curve shown in the UI graph, including PEQ. */
+    internal fun computeDisplayPreEqCurveDb(): FloatArray {
+        val effectiveDevice = resolveEffectiveDeviceType()
+        val loudness = currentLoudnessCompensation()
+        val crossfeedAllowed = effectiveDevice != DeviceType.CompactSpeaker && effectiveDevice != DeviceType.HomeSpeaker
+        val crossfeedStrength = if (_crossfeedEnabled.value && crossfeedAllowed) {
+            _crossfeedStrength.value.coerceIn(0f, 1f) * effectiveDevice.crossfeedFactor()
+        } else 0f
+        val sbcActive = _sbcModeEnabled.value && _routeContext.value.isBluetooth
+
+        return FloatArray(EqBands.count) { i ->
+            computeBandNetGain(i, effectiveDevice, loudness, crossfeedStrength, sbcActive, includePeq = true)
         }
     }
 
     private fun applyLivePreEqAndHeadroom() {
-        val netGains = computeNetPreEqGains()
-        _netPreEqCurveDb.value = netGains
-        dspEngine.setAllPreEqBandsGainAllChannels(netGains)
+        val hardwareGains = computeHardwarePreEqGains()
+        _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
+        dspEngine.setAllPreEqBandsGainAllChannels(hardwareGains)
         refreshHeadroomLive()
     }
 
@@ -543,6 +606,7 @@ class JadooDspManager @Inject constructor(
     fun setMasterEnabled(enabled: Boolean) {
         _masterEnabled.value = enabled
         prefs.edit().putBoolean("master_enabled", enabled).apply()
+        publishPeqSnapshot()
         dspEngine.setEnabled(enabled)
         if (enabled) {
             if (activeSessionId > 0 && dspEngine.dynamicsProcessing == null) {
@@ -570,9 +634,9 @@ class JadooDspManager @Inject constructor(
         saveBandGains(current)
         prefs.edit().putString("selected_preset", "Custom").apply()
 
-        val netGains = computeNetPreEqGains()
-        _netPreEqCurveDb.value = netGains
-        dspEngine.setPreEqBandGainAllChannels(index, netGains[index])
+        val hardwareGains = computeHardwarePreEqGains()
+        _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
+        dspEngine.setPreEqBandGainAllChannels(index, hardwareGains[index])
         refreshHeadroomLive()
     }
 
@@ -862,14 +926,16 @@ class JadooDspManager @Inject constructor(
         _peqEnabled.value = enabled
         digitalFilterEngine.enabled = enabled
         prefs.edit().putBoolean("peq_enabled", enabled).apply()
-        applyLivePreEqAndHeadroom()
+        publishPeqSnapshot()
+        _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
 
     fun setPeqBand(index: Int, band: DigitalFilterEngine.FilterBand) {
         if (index !in 0 until DigitalFilterEngine.MAX_BANDS) return
         digitalFilterEngine.setBand(index, band)
         persistPeqBands()
-        applyLivePreEqAndHeadroom()
+        publishPeqSnapshot()
+        _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
 
     fun resetPeqBands() {
@@ -877,7 +943,8 @@ class JadooDspManager @Inject constructor(
             digitalFilterEngine.setBand(i, DigitalFilterEngine.defaultBand(i))
         }
         persistPeqBands()
-        applyLivePreEqAndHeadroom()
+        publishPeqSnapshot()
+        _netPreEqCurveDb.value = computeDisplayPreEqCurveDb()
     }
 
     private fun persistPeqBands() {
@@ -956,6 +1023,7 @@ class JadooDspManager @Inject constructor(
             digitalFilterEngine.setBand(i, DigitalFilterEngine.defaultBand(i))
         }
         _preciseGainStaging.value = true
+        publishPeqSnapshot()
 
         saveBandGains(flatGains)
         persistPeqBands()
@@ -1082,6 +1150,7 @@ class JadooDspManager @Inject constructor(
         _peqEnabled.value = s.peqEnabled
         digitalFilterEngine.enabled = s.peqEnabled
         decodedPeq.forEachIndexed { idx, band -> digitalFilterEngine.setBand(idx, band) }
+        publishPeqSnapshot()
         _sbcModeEnabled.value = s.sbcModeEnabled
         _deviceType.value = parsedDevice
         _autoDeviceProfile.value = parsedDevice == DeviceType.General && s.deviceType == DeviceType.General.name

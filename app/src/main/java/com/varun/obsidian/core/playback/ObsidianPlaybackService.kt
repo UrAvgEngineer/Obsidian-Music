@@ -53,6 +53,7 @@ import com.varun.obsidian.core.audio.AudioOutputStatus
 import com.varun.obsidian.core.audio.AudioRouting
 import com.varun.obsidian.core.audio.DspChain
 import com.varun.obsidian.core.audio.OutputPcmMode
+import com.varun.obsidian.core.audio.ParametricEqProcessor
 import com.varun.obsidian.core.audio.PrecisionAudioSink
 import com.varun.obsidian.core.audio.PrecisionAudioSink.Companion.toMedia3PcmEncoding
 import com.varun.obsidian.core.audio.SpatialAudioProcessor
@@ -1307,7 +1308,15 @@ class ObsidianPlaybackService : MediaSessionService() {
                     )
                     .build()
 
-                val dspChain = DspChain(spatial = processor, transition = transitionProcessor)
+                val initialPeqSnapshot = jadooDspManager.currentPeqSnapshot
+                val peqProcessor = ParametricEqProcessor().apply {
+                    snapSettings(initialPeqSnapshot)
+                }
+                val dspChain = DspChain(
+                    spatial = processor,
+                    parametricEq = peqProcessor,
+                    transition = transitionProcessor,
+                )
                 val sink = PrecisionAudioSink(
                     delegate = defaultSink,
                     dspChain = dspChain,
@@ -1327,6 +1336,10 @@ class ObsidianPlaybackService : MediaSessionService() {
                     precisionAudioSinkA = sink
                 } else {
                     precisionAudioSinkB = sink
+                }
+                val latestPeqSnapshot = jadooDspManager.currentPeqSnapshot
+                if (latestPeqSnapshot !== initialPeqSnapshot) {
+                    peqProcessor.updateSettings(latestPeqSnapshot)
                 }
                 return sink
             }
@@ -1762,6 +1775,13 @@ class ObsidianPlaybackService : MediaSessionService() {
                 dataSpec
             }
         )
+
+        // ── Parametric EQ snapshot bridge (must run before creating sinks) ───
+        jadooDspManager.setBitPerfectBypass(userPreferencesManager.bitPerfectMode)
+        jadooDspManager.setPeqSnapshotListener { snapshot ->
+            precisionAudioSinkA?.dspChain?.parametricEq?.updateSettings(snapshot)
+            precisionAudioSinkB?.dspChain?.parametricEq?.updateSettings(snapshot)
+        }
 
         // ── Renderers factories (with SpatialAudioProcessor & OutputPrecision) ──
         configuredFloatOutput = shouldEnableFloatOutput()
@@ -2341,6 +2361,7 @@ class ObsidianPlaybackService : MediaSessionService() {
         }
         serviceScope.launch {
             userPreferencesManager.bitPerfectModeFlow.drop(1).collect { enabled ->
+                jadooDspManager.setBitPerfectBypass(enabled)
                 applySkipSilenceSetting()
                 applySpatialAudio()
                 if (!enabled) {
@@ -3121,6 +3142,7 @@ class ObsidianPlaybackService : MediaSessionService() {
             activeServiceToast?.cancel()
             activeServiceToast = null
         }
+        jadooDspManager.setPeqSnapshotListener(null)
         jadooDspManager.detach("Service stopped")
         outputReconfigureJob?.cancel()
         QualityUpgrade.onStreamUpgraded = null
