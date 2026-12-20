@@ -94,8 +94,9 @@ fun PlaybackQualityLabel(
     // Only in Hi-Res Lossless and Lossless: shows Lossless symbol in blur form with smooth progress sweep
     val isHiRes = nerdStats?.isHiRes == true || (trackAudioQuality?.lossless == true && ((trackAudioQuality.bitDepth ?: 0) > 16 || (trackAudioQuality.sampleRateHz ?: 0) > 48000))
     if (isHiRes) {
+        val label = formatLosslessLabel(nerdStats, trackAudioQuality, isHiRes = true, isUpgrading = false)
         LosslessProgressBadge(
-            text = "Hi-Res Lossless",
+            text = label,
             onClick = onClick,
             modifier = modifier
         )
@@ -105,7 +106,7 @@ fun PlaybackQualityLabel(
     // 3. Genuine FLAC Lossless (16-bit / 44.1kHz)
     val isGenuinelyLossless = nerdStats?.isLossless == true || (trackAudioQuality != null && trackAudioQuality.lossless)
     if (isGenuinelyLossless) {
-        val labelText = if (isStillRacing) "Lossless • Upgrading" else "Lossless"
+        val labelText = formatLosslessLabel(nerdStats, trackAudioQuality, isHiRes = false, isUpgrading = isStillRacing)
         LosslessProgressBadge(
             text = labelText,
             onClick = onClick,
@@ -116,10 +117,8 @@ fun PlaybackQualityLabel(
 
     // 4. Upgrading Quality in flight (for standard/lossy tracks before upgrade finishes)
     if (isStillRacing) {
-        val labelText = when {
-            nerdStats?.isHiQuality == true -> "High Quality • Upgrading"
-            else -> "Upgrading Quality"
-        }
+        val baseLabel = formatLossyStreamLabel(nerdStats, userPreferencesManager.musicQuality)
+        val labelText = "$baseLabel • Upgrading"
         StaticQualityBadge(
             text = labelText,
             icon = Icons.Rounded.GraphicEq,
@@ -129,10 +128,10 @@ fun PlaybackQualityLabel(
         return
     }
 
-    // 5. High Quality (320kbps e.g. JioSaavn or high source)
+    // 5. High Quality / Lossy stream with honest codec & bitrate badge
     if (nerdStats?.isHiQuality == true) {
         StaticQualityBadge(
-            text = "High Quality",
+            text = formatLossyStreamLabel(nerdStats, "High"),
             icon = Icons.Rounded.GraphicEq,
             onClick = onClick,
             modifier = modifier
@@ -140,20 +139,69 @@ fun PlaybackQualityLabel(
         return
     }
 
-    // 6. Default / Standard stream label (when playing YouTube Opus or standard stream)
-    val fallbackText = when {
-        nerdStats?.isMediumQuality == true -> "Standard"
-        userPreferencesManager.musicQuality.equals("High", ignoreCase = true) -> "High Quality"
-        userPreferencesManager.musicQuality.equals("Medium", ignoreCase = true) -> "Medium Quality"
-        userPreferencesManager.musicQuality.equals("Low", ignoreCase = true) -> "Data Saver"
-        else -> "Standard"
-    }
+    // 6. Default / Standard stream label (shows actual codec/bitrate/source instead of static label)
+    val fallbackText = formatLossyStreamLabel(nerdStats, userPreferencesManager.musicQuality)
 
     StaticQualityBadge(
         text = fallbackText,
         onClick = onClick,
         modifier = modifier
     )
+}
+
+internal fun formatLosslessLabel(
+    stats: NerdStats.Snapshot?,
+    trackAudioQuality: AudioQuality?,
+    isHiRes: Boolean,
+    isUpgrading: Boolean,
+): String {
+    val codec = when {
+        stats?.mimeType?.contains("alac", ignoreCase = true) == true -> "ALAC"
+        stats?.mimeType?.contains("wav", ignoreCase = true) == true || stats?.mimeType?.contains("pcm", ignoreCase = true) == true -> "PCM"
+        else -> "FLAC"
+    }
+    val hz = stats?.sampleRateHz ?: trackAudioQuality?.sampleRateHz
+    val rateLabel = if (hz != null && hz > 0) {
+        val khz = hz / 1000.0
+        if (hz % 1000 == 0) "${hz / 1000} kHz" else String.format(java.util.Locale.US, "%.1f kHz", khz)
+    } else null
+    val base = when {
+        isHiRes && rateLabel != null -> "$codec • $rateLabel"
+        isHiRes -> "Hi-Res $codec"
+        rateLabel != null -> "$codec • $rateLabel"
+        else -> codec
+    }
+    return if (isUpgrading) "$base • Upgrading" else base
+}
+
+internal fun formatLossyStreamLabel(
+    stats: NerdStats.Snapshot?,
+    fallbackPrefQuality: String,
+): String {
+    val mime = stats?.mimeType?.lowercase(java.util.Locale.ROOT).orEmpty()
+    val codec = when {
+        mime.contains("opus") -> "Opus"
+        mime.contains("mp4a") || mime.contains("aac") -> "AAC"
+        mime.contains("mpeg") || mime.contains("mp3") -> "MP3"
+        mime.contains("vorbis") -> "Vorbis"
+        else -> null
+    }
+    val kbps = stats?.bitrateKbps?.takeIf { it > 0 } ?: stats?.claimed?.kbps?.takeIf { it > 0 }
+    if (codec != null && kbps != null) return "$codec • $kbps kbps"
+    if (codec != null) {
+        val src = stats?.sourceName?.takeIf { it.isNotBlank() }
+        return if (src != null) "$codec • $src" else codec
+    }
+    if (kbps != null) return "$kbps kbps"
+    val src = stats?.sourceName?.takeIf { it.isNotBlank() }
+    val tier = when {
+        stats?.isMediumQuality == true -> "Standard"
+        fallbackPrefQuality.equals("High", ignoreCase = true) -> "High Quality"
+        fallbackPrefQuality.equals("Medium", ignoreCase = true) -> "Medium Quality"
+        fallbackPrefQuality.equals("Low", ignoreCase = true) -> "Data Saver"
+        else -> "Standard"
+    }
+    return if (src != null) "$tier • $src" else tier
 }
 
 /**

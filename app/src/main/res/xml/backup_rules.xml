@@ -2,6 +2,7 @@
 <full-backup-content>
     <!-- Exclude session cookies, auth tokens, preferences, and WebView storage from backups. -->
     <exclude domain="sharedpref" path="obsidian_user_account.xml" />
+    <exclude domain="sharedpref" path="obsidian_secure_credentials.xml" />
     <exclude domain="sharedpref" path="obsidian_prefs.xml" />
     <exclude domain="sharedpref" path="obsidian_updater_prefs.xml" />
     <exclude domain="database" path="." />

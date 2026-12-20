@@ -2,6 +2,7 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="obsidian_user_account.xml" />
+        <exclude domain="sharedpref" path="obsidian_secure_credentials.xml" />
         <exclude domain="sharedpref" path="obsidian_prefs.xml" />
         <exclude domain="sharedpref" path="obsidian_updater_prefs.xml" />
         <exclude domain="database" path="." />
@@ -9,6 +10,7 @@
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="obsidian_user_account.xml" />
+        <exclude domain="sharedpref" path="obsidian_secure_credentials.xml" />
         <exclude domain="sharedpref" path="obsidian_prefs.xml" />
         <exclude domain="sharedpref" path="obsidian_updater_prefs.xml" />
         <exclude domain="database" path="." />

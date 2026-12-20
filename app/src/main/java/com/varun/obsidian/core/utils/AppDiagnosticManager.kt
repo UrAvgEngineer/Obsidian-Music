@@ -520,12 +520,33 @@ object AppDiagnosticManager {
         return reportFile
     }
 
+    data class DiagnosticPreview(
+        val tempFile: File,
+        val sizeBytes: Long,
+        val lineCount: Int,
+        val excerpt: String,
+    )
+
     /**
-     * Generates a fresh diagnostic report and saves it directly into the device's Downloads folder.
-     * Returns a user-readable destination label (e.g. "Downloads/Obsidian_Logs_20261217_112000.txt").
+     * Generates a redacted diagnostic report in cacheDir and returns a short summary/preview
+     * so users can inspect what will be shared before saving to Downloads.
      */
-    fun saveDiagnosticReportToDownloads(context: Context): String {
+    fun generateDiagnosticPreview(context: Context): DiagnosticPreview {
         val tempFile = generateDiagnosticReport(context)
+        val lines = tempFile.readLines()
+        val excerptLines = lines.take(28).joinToString("\n")
+        return DiagnosticPreview(
+            tempFile = tempFile,
+            sizeBytes = tempFile.length(),
+            lineCount = lines.size,
+            excerpt = excerptLines
+        )
+    }
+
+    /**
+     * Saves an already-generated (and previewed) redacted diagnostic file into Downloads.
+     */
+    fun commitDiagnosticReportToDownloads(context: Context, tempFile: File): String {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val displayName = "Obsidian_Logs_$stamp.txt"
         try {
@@ -571,6 +592,15 @@ object AppDiagnosticManager {
         } finally {
             tempFile.delete()
         }
+    }
+
+    /**
+     * Generates a fresh diagnostic report and saves it directly into the device's Downloads folder.
+     * Returns a user-readable destination label (e.g. "Downloads/Obsidian_Logs_20261217_112000.txt").
+     */
+    fun saveDiagnosticReportToDownloads(context: Context): String {
+        val tempFile = generateDiagnosticReport(context)
+        return commitDiagnosticReportToDownloads(context, tempFile)
     }
 }
 

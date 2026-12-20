@@ -97,12 +97,21 @@ class LyricsRepository @Inject constructor(
         }.toSet()
         if (enabledSet.isEmpty()) return@withContext emptyList()
 
+        if (userPreferencesManager.privateOfflineSession) {
+            return@withContext emptyList()
+        }
+        val baseEnabled = if (userPreferencesManager.localPrimaryLyricsOnly) {
+            enabledSet.filter { it == LyricsSource.YOUTUBE_MUSIC || it == LyricsSource.YOUTUBE_TRANSCRIPT }.toSet()
+        } else {
+            enabledSet
+        }
+        if (baseEnabled.isEmpty()) return@withContext emptyList()
         val savedOrder = userPreferencesManager.lyricsSourceOrder.mapNotNull { name ->
             LyricsSource.fromName(name) ?: runCatching { LyricsSource.valueOf(name.uppercase()) }.getOrNull()
         }
         val activeSources = (savedOrder + LyricsSource.entries)
             .distinct()
-            .filter { it in enabledSet }
+            .filter { it in baseEnabled }
         if (activeSources.isEmpty()) return@withContext emptyList()
 
         val query = cacheQueryKey(trackName, artistName)
@@ -119,7 +128,7 @@ class LyricsRepository @Inject constructor(
                 title = trackName,
                 artist = artistName,
                 durationMs = durationMs,
-                sources = enabledSet,
+                sources = baseEnabled,
                 order = activeSources,
                 prioritizeSyllableSync = userPreferencesManager.prioritizeSyllableSync,
                 onSourceStarted = { source ->

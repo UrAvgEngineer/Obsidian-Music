@@ -58,4 +58,41 @@ class SecurityHardeningTest {
         assertFalse(redacted.contains("myKey"))
         assertFalse(redacted.contains("user@example.com"))
     }
+
+    @Test
+    fun transparentQualityBadgesReflectActualStreamCodecAndBitrate() {
+        val opusSnap = com.varun.obsidian.core.sources.NerdStats.Snapshot(
+            mimeType = "audio/opus",
+            bitrateKbps = 128,
+            sampleRateHz = 48_000,
+            channels = 2,
+            sourceName = "YouTube"
+        )
+        org.junit.Assert.assertEquals(
+            "Opus • 128 kbps",
+            com.varun.obsidian.features.player.formatLossyStreamLabel(opusSnap, "Lossless")
+        )
+
+        val flacSnap = com.varun.obsidian.core.sources.NerdStats.Snapshot(
+            mimeType = "audio/flac",
+            bitrateKbps = 900,
+            sampleRateHz = 44_100,
+            channels = 2,
+            bitDepth = 16,
+            sourceName = "Monochrome"
+        )
+        org.junit.Assert.assertEquals(
+            "FLAC • 44.1 kHz",
+            com.varun.obsidian.features.player.formatLosslessLabel(flacSnap, null, isHiRes = false, isUpgrading = false)
+        )
+        org.junit.Assert.assertEquals(
+            "FLAC • 96 kHz",
+            com.varun.obsidian.features.player.formatLosslessLabel(
+                com.varun.obsidian.core.sources.NerdStats.Snapshot("audio/flac", 2400, 96_000, 2, bitDepth = 24),
+                null,
+                isHiRes = true,
+                isUpgrading = false
+            )
+        )
+    }
 }

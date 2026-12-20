@@ -67,6 +67,100 @@ fun AboutScreen(
     var showLogPopup by remember { mutableStateOf(false) }
     var logStatus by remember { mutableStateOf("Generating diagnostic report...") }
     var isDone by remember { mutableStateOf(false) }
+    var pendingLogPreview by remember { mutableStateOf<AppDiagnosticManager.DiagnosticPreview?>(null) }
+
+    pendingLogPreview?.let { preview ->
+        Dialog(
+            onDismissRequest = {
+                preview.tempFile.delete()
+                pendingLogPreview = null
+            },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .safeDrawingPadding()
+                    .fillMaxWidth(0.90f)
+                    .widthIn(max = 460.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color(0xFF0E0E12))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(24.dp))
+                    .padding(22.dp)
+            ) {
+                Text(
+                    text = "Review Diagnostic Report",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "${preview.lineCount} lines • ${(preview.sizeBytes / 1024).coerceAtLeast(1)} KB\nIncludes device specs, audio state, DSP settings, crash traces, and app logcat. Cookies, tokens, auth headers, emails, and local media paths are automatically redacted.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFA1A7B5)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 200.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black)
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = preview.excerpt,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = Color(0xFFD4D8E1)
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            preview.tempFile.delete()
+                            pendingLogPreview = null
+                        }
+                    ) {
+                        Text("Cancel", color = Color(0xFFA1A7B5))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            val file = preview.tempFile
+                            pendingLogPreview = null
+                            showLogPopup = true
+                            logStatus = "Saving report to Downloads..."
+                            isDone = false
+                            coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    val savedLocation = AppDiagnosticManager.commitDiagnosticReportToDownloads(context, file)
+                                    withContext(Dispatchers.Main) {
+                                        logStatus = "Saved to $savedLocation"
+                                        isDone = true
+                                        delay(2200)
+                                        showLogPopup = false
+                                    }
+                                } catch (e: Exception) {
+                                    withContext(Dispatchers.Main) {
+                                        logStatus = "Failed to save logs: ${e.message ?: "Unknown error"}"
+                                        delay(3000)
+                                        showLogPopup = false
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        Text("Save to Downloads")
+                    }
+                }
+            }
+        }
+    }
 
     if (showLogPopup) {
         Dialog(
@@ -281,24 +375,19 @@ fun AboutScreen(
                 title = "Download App Logs",
                 onClick = {
                     showLogPopup = true
-                    logStatus = "Generating diagnostic report..."
+                    logStatus = "Preparing redacted preview..."
                     isDone = false
 
                     coroutineScope.launch(Dispatchers.IO) {
                         try {
+                            val preview = AppDiagnosticManager.generateDiagnosticPreview(context)
                             withContext(Dispatchers.Main) {
-                                logStatus = "Saving report to Downloads..."
-                            }
-                            val savedLocation = AppDiagnosticManager.saveDiagnosticReportToDownloads(context)
-                            withContext(Dispatchers.Main) {
-                                logStatus = "Saved to $savedLocation"
-                                isDone = true
-                                delay(2200)
                                 showLogPopup = false
+                                pendingLogPreview = preview
                             }
                         } catch (e: Exception) {
                             withContext(Dispatchers.Main) {
-                                logStatus = "Failed to save logs: ${e.message ?: "Unknown error"}"
+                                logStatus = "Failed to generate logs: ${e.message ?: "Unknown error"}"
                                 delay(3000)
                                 showLogPopup = false
                             }

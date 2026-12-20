@@ -67,7 +67,12 @@ class UserAccountManager @Inject constructor(
         return getCookie()?.takeIf { it.isNotBlank() }
     }
 
-    fun getCookie(): String? = prefs.getString(KEY_COOKIE, null)
+    fun getCookie(): String? = com.varun.obsidian.core.security.SecureCredentialStore.getSecret(
+        context = context,
+        key = KEY_COOKIE,
+        legacyPrefs = prefs,
+        legacyKey = KEY_COOKIE
+    )
 
     fun getAuthUser(): String? = _accountState.value?.authUser ?: prefs.getString(KEY_AUTH_USER, null)
 
@@ -143,7 +148,7 @@ class UserAccountManager @Inject constructor(
     }
 
     private fun loadAccount(): UserAccount? {
-        val cookie = prefs.getString(KEY_COOKIE, null) ?: return null
+        val cookie = getCookie() ?: return null
         val name = prefs.getString(KEY_NAME, "") ?: ""
         if (name.isBlank()) return null
         val email = prefs.getString(KEY_EMAIL, "") ?: ""
@@ -174,11 +179,18 @@ class UserAccountManager @Inject constructor(
         val cleanAuthUser = authUser?.takeIf { it.isNotBlank() }
         val cleanPageId = pageId?.takeIf { it.isNotBlank() }
         val cleanVisitorData = visitorData?.takeIf { it.isNotBlank() }
+        com.varun.obsidian.core.security.SecureCredentialStore.putSecret(
+            context = context,
+            key = KEY_COOKIE,
+            value = cookie,
+            legacyPrefs = prefs,
+            legacyKey = KEY_COOKIE
+        )
         prefs.edit()
             .putString(KEY_NAME, name)
             .putString(KEY_EMAIL, email)
             .putString(KEY_AVATAR_URL, avatarUrl)
-            .putString(KEY_COOKIE, cookie)
+            .remove(KEY_COOKIE)
             .putBoolean(KEY_NEEDS_RELOGIN, false)
             .apply {
                 if (cleanAuthUser != null) putString(KEY_AUTH_USER, cleanAuthUser) else remove(KEY_AUTH_USER)
@@ -285,6 +297,12 @@ class UserAccountManager @Inject constructor(
     }
 
     fun signOut() {
+        com.varun.obsidian.core.security.SecureCredentialStore.removeSecret(
+            context = context,
+            key = KEY_COOKIE,
+            legacyPrefs = prefs,
+            legacyKey = KEY_COOKIE
+        )
         prefs.edit().clear().apply()
         _needsRelogin.value = false
         authRejectionTracker.reset()

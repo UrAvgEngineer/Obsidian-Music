@@ -173,6 +173,10 @@ fun ProfileScreen(
     var showDownloadQualityDialog by remember { mutableStateOf(false) }
     val downloadQuality by spotifyViewModel.userPreferencesManager.downloadQualityFlow.collectAsStateWithLifecycle()
     val monochromeFocusQuality by spotifyViewModel.userPreferencesManager.monochromeFocusQualityFlow.collectAsStateWithLifecycle()
+    val privateOfflineSession by spotifyViewModel.userPreferencesManager.privateOfflineSessionFlow.collectAsStateWithLifecycle()
+    val localPrimaryLyricsOnly by spotifyViewModel.userPreferencesManager.localPrimaryLyricsOnlyFlow.collectAsStateWithLifecycle()
+    var showPrivacyDisclosureDialog by remember { mutableStateOf(false) }
+    var showClearSessionsConfirmDialog by remember { mutableStateOf(false) }
     val monochromeSessionToken by spotifyViewModel.userPreferencesManager.monochromeSessionTokenFlow.collectAsStateWithLifecycle()
     val monochromeSessionExpiresAtSec by spotifyViewModel.userPreferencesManager.monochromeSessionExpiresAtSecFlow.collectAsStateWithLifecycle()
     val monochromeSessionAlert by com.varun.obsidian.core.sources.monochrome.MonochromeSource.sessionRequiredAlert.collectAsStateWithLifecycle()
@@ -1732,6 +1736,88 @@ fun ProfileScreen(
                             )
 
                             SettingsRow(
+                                icon = Icons.Rounded.VisibilityOff,
+                                title = "Private / Offline Session",
+                                subtitle = "Pause external metadata, canvas, and lyrics/translation requests",
+                                trailingContent = {
+                                    ObsidianSwitch(
+                                        checked = privateOfflineSession,
+                                        onCheckedChange = {
+                                            spotifyViewModel.userPreferencesManager.privateOfflineSession = it
+                                        }
+                                    )
+                                }
+                            )
+
+                            HorizontalDivider(
+                                color = Color(0xFF1E2028),
+                                thickness = 0.75.dp,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            SettingsRow(
+                                icon = Icons.Rounded.Lock,
+                                title = "Primary Lyrics Only",
+                                subtitle = "Disable fallback fan-out to third-party lyrics and translation proxies",
+                                trailingContent = {
+                                    ObsidianSwitch(
+                                        checked = localPrimaryLyricsOnly,
+                                        onCheckedChange = {
+                                            spotifyViewModel.userPreferencesManager.localPrimaryLyricsOnly = it
+                                        }
+                                    )
+                                }
+                            )
+
+                            HorizontalDivider(
+                                color = Color(0xFF1E2028),
+                                thickness = 0.75.dp,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            SettingsRow(
+                                icon = Icons.Rounded.Security,
+                                title = "Privacy & Network Disclosure",
+                                subtitle = "View third-party metadata, lyrics, and translation endpoints",
+                                onClick = { showPrivacyDisclosureDialog = true },
+                                trailingContent = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = Color(0xFF8E95A5),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            )
+
+                            HorizontalDivider(
+                                color = Color(0xFF1E2028),
+                                thickness = 0.75.dp,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            SettingsRow(
+                                icon = Icons.Rounded.DeleteForever,
+                                title = "Clear All Sessions & Tokens",
+                                subtitle = "Wipe YouTube cookies, Spotify sp_dc, Monochrome token, WebView & DNS cache",
+                                onClick = { showClearSessionsConfirmDialog = true },
+                                trailingContent = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            )
+
+                            HorizontalDivider(
+                                color = Color(0xFF1E2028),
+                                thickness = 0.75.dp,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+
+                            SettingsRow(
                                 icon = Icons.Rounded.Info,
                                 title = "About Us",
                                 subtitle = "V${com.varun.obsidian.BuildConfig.VERSION_NAME.trimStart('v', 'V')} • App details, licenses, and contributors",
@@ -1751,6 +1837,72 @@ fun ProfileScreen(
                 } // end root-only bottom sections
                     }
                 }
+            }
+        }
+
+        if (showPrivacyDisclosureDialog) {
+            com.varun.obsidian.core.components.ObsidianDialog(
+                visible = true,
+                onDismissRequest = {
+                    spotifyViewModel.userPreferencesManager.privacyDisclosureAccepted = true
+                    showPrivacyDisclosureDialog = false
+                },
+                useDialogWindow = true,
+                hazeState = null,
+                containerColor = Color.Black,
+                borderColor = Color.White.copy(alpha = 0.10f),
+                title = "Privacy & Network Disclosure",
+                confirmText = "Got it",
+                dismissText = "Close",
+                onConfirm = {
+                    spotifyViewModel.userPreferencesManager.privacyDisclosureAccepted = true
+                    showPrivacyDisclosureDialog = false
+                }
+            ) {
+                Text(
+                    text = "Region detection is performed strictly on-device using SIM/locale info (no external IP lookup).\n\n" +
+                        "When Private/Offline Session is off, track metadata may be sent to optional third-party providers:\n" +
+                        "• Lyrics: boidu.dev, paxsenix.org, lyricsplus*, lrclib, kugou.com, musixmatch.com\n" +
+                        "• Artwork / Canvas: artwork.boidu.dev, Spotify (if sp_dc is set)\n" +
+                        "• Translation: translate.googleapis.com\n\n" +
+                        "Enable \"Primary Lyrics Only\" to stop third-party lyrics/translation fan-out, or \"Private / Offline Session\" to pause all optional external metadata calls.\n\n" +
+                        "Session cookies and tokens are encrypted at rest with Android Keystore (AES-256-GCM) and excluded from backups.",
+                    color = Color(0xFFD4D8E1),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            }
+        }
+
+        if (showClearSessionsConfirmDialog) {
+            com.varun.obsidian.core.components.ObsidianDialog(
+                visible = true,
+                onDismissRequest = { showClearSessionsConfirmDialog = false },
+                useDialogWindow = true,
+                hazeState = null,
+                containerColor = Color.Black,
+                borderColor = Color.White.copy(alpha = 0.10f),
+                title = "Clear All Sessions & Tokens?",
+                confirmText = "Clear All",
+                isDestructive = true,
+                onConfirm = {
+                    showClearSessionsConfirmDialog = false
+                    coroutineScope.launch {
+                        com.varun.obsidian.core.security.PrivacySessionCleaner.clearAllSessionsAndTokens(
+                            context = context,
+                            userAccountManager = accountManager,
+                            userPreferencesManager = spotifyViewModel.userPreferencesManager
+                        )
+                        snackbarHostState.showSnackbar("All sessions, tokens, WebView data, and DNS cache cleared")
+                    }
+                }
+            ) {
+                Text(
+                    text = "This signs you out of YouTube Music, deletes your Spotify sp_dc cookie and Monochrome token, clears WebView cookies/storage, and flushes the DNS cache. Your local music files and playlists are kept.",
+                    color = Color(0xFFD4D8E1),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
             }
         }
 

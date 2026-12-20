@@ -148,98 +148,32 @@ class UserPreferencesManager @Inject constructor(
 
     private val nextRegionLookup = java.util.concurrent.atomic.AtomicLong(0L)
 
+    /**
+     * Derives the user's region strictly on-device with zero external IP geolocation calls:
+     * 1) TelephonyManager.networkCountryIso
+     * 2) TelephonyManager.simCountryIso
+     * 3) Device Locale country
+     * Falls back to the currently persisted region if none are available.
+     */
     suspend fun detectAndSyncNetworkRegion(): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        // Startup, Search and Back can request the same route lookup concurrently.
-        val now = android.os.SystemClock.elapsedRealtime()
-        val next = nextRegionLookup.get()
-        val lease = now + 5 * 60_000L
-        if (now < next || !nextRegionLookup.compareAndSet(next, lease)) return@withContext region
-        try {
-            val client = com.varun.obsidian.core.network.NetworkModule.sharedClient.newBuilder()
-                .callTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-
-            var detectedCountry: String? = null
-            try {
-                val req1 = okhttp3.Request.Builder()
-                    .url("https://api.country.is/")
-                    .header("User-Agent", "Mozilla/5.0")
-                    .build()
-                client.newCall(req1).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string() ?: ""
-                        val json = org.json.JSONObject(body)
-                        val c = json.optString("country", "").trim().uppercase()
-                        if (c.length == 2 && c.all { it in 'A'..'Z' }) {
-                            detectedCountry = c
-                        }
-                    }
-                }
-            } catch (e1: Exception) {
-                // Ignore fallback to secondary
-            }
-
-            if (detectedCountry == null) {
-                // Secondary fallback: Cloudflare Trace (highly available worldwide, fast, loc=XX)
-                try {
-                    val req2 = okhttp3.Request.Builder()
-                        .url("https://cloudflare.com/cdn-cgi/trace")
-                        .header("User-Agent", "Mozilla/5.0")
-                        .build()
-                    client.newCall(req2).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val traceBody = resp.body?.string() ?: ""
-                            for (line in traceBody.lineSequence()) {
-                                if (line.startsWith("loc=")) {
-                                    val c = line.substringAfter("loc=").trim().uppercase()
-                                    if (c.length == 2 && c.all { it in 'A'..'Z' }) {
-                                        detectedCountry = c
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (e2: Exception) {
-                    // Ignore fallback errors
-                }
-            }
-
-            if (detectedCountry == null) {
-                // Tertiary fallback: ipinfo.io
-                try {
-                    val req3 = okhttp3.Request.Builder()
-                        .url("https://ipinfo.io/country")
-                        .header("User-Agent", "curl/7.68.0")
-                        .build()
-                    client.newCall(req3).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val c = resp.body?.string()?.trim()?.uppercase() ?: ""
-                            if (c.length == 2 && c.all { it in 'A'..'Z' }) {
-                                detectedCountry = c
-                            }
-                        }
-                    }
-                } catch (e3: Exception) {
-                    // Ignore fallback errors
-                }
-            }
-
-            val finalCountry = detectedCountry
-            if (!finalCountry.isNullOrBlank() && nextRegionLookup.get() == lease) {
-                android.util.Log.d("UserPreferencesManager", "Detected network region: $finalCountry (previous: ${_regionFlow.value})")
-                if (_regionFlow.value != finalCountry) {
-                    region = finalCountry
-                }
-                return@withContext finalCountry
-            }
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            com.varun.obsidian.core.utils.ObsidianLog.w("Obsidian", "Operation failed", e)
+        val telephony = runCatching {
+            context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+        }.getOrNull()
+        val candidates = listOf(
+            telephony?.networkCountryIso,
+            telephony?.simCountryIso,
+            Locale.getDefault().country
+        )
+        val localCountry = candidates.firstNotNullOfOrNull { raw ->
+            val c = raw?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            c.takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } }
         }
-        nextRegionLookup.compareAndSet(lease, now + 30_000L)
+        if (localCountry != null) {
+            if (_regionFlow.value != localCountry) {
+                region = localCountry
+            }
+            return@withContext localCountry
+        }
         _regionFlow.value
     }
         
@@ -509,7 +443,12 @@ class UserPreferencesManager @Inject constructor(
         }
 
     private val _monochromeSessionTokenFlow = MutableStateFlow(
-        prefs.getString("monochrome_session_token", "") ?: ""
+        com.varun.obsidian.core.security.SecureCredentialStore.getSecret(
+            context = context,
+            key = "monochrome_session_token",
+            legacyPrefs = prefs,
+            legacyKey = "monochrome_session_token"
+        ).orEmpty()
     )
     val monochromeSessionTokenFlow: StateFlow<String> = _monochromeSessionTokenFlow.asStateFlow()
 
@@ -519,7 +458,7 @@ class UserPreferencesManager @Inject constructor(
     val monochromeSessionExpiresAtSecFlow: StateFlow<Long> = _monochromeSessionExpiresAtSecFlow.asStateFlow()
 
     val monochromeSessionToken: String
-        get() = prefs.getString("monochrome_session_token", "") ?: ""
+        get() = _monochromeSessionTokenFlow.value
 
     val monochromeSessionExpiresAtSec: Long
         get() = prefs.getString("monochrome_session_expires_sec", null)?.toLongOrNull() ?: 0L
@@ -530,8 +469,15 @@ class UserPreferencesManager @Inject constructor(
 
     fun updateMonochromeSession(token: String, expiresAtSec: Long) {
         val clean = token.trim()
+        com.varun.obsidian.core.security.SecureCredentialStore.putSecret(
+            context = context,
+            key = "monochrome_session_token",
+            value = clean,
+            legacyPrefs = prefs,
+            legacyKey = "monochrome_session_token"
+        )
         prefs.edit()
-            .putString("monochrome_session_token", clean)
+            .remove("monochrome_session_token")
             .putString("monochrome_session_expires_sec", expiresAtSec.toString())
             .commit()
         _monochromeSessionTokenFlow.value = clean
@@ -540,8 +486,14 @@ class UserPreferencesManager @Inject constructor(
     }
 
     fun clearMonochromeSession() {
+        com.varun.obsidian.core.security.SecureCredentialStore.removeSecret(
+            context = context,
+            key = "monochrome_session_token",
+            legacyPrefs = prefs,
+            legacyKey = "monochrome_session_token"
+        )
         prefs.edit()
-            .putString("monochrome_session_token", "")
+            .remove("monochrome_session_token")
             .putString("monochrome_session_expires_sec", "0")
             .commit()
         _monochromeSessionTokenFlow.value = ""
@@ -610,16 +562,66 @@ class UserPreferencesManager @Inject constructor(
             _showCanvasFlow.value = value
         }
 
-    private val _spotifySpdcTokenFlow = MutableStateFlow(prefs.getString("spotify_spdc_token", "").orEmpty())
+    private val _spotifySpdcTokenFlow = MutableStateFlow(
+        com.varun.obsidian.core.security.SecureCredentialStore.getSecret(
+            context = context,
+            key = "spotify_spdc_token",
+            legacyPrefs = prefs,
+            legacyKey = "spotify_spdc_token"
+        ).orEmpty()
+    )
     val spotifySpdcTokenFlow: StateFlow<String> = _spotifySpdcTokenFlow.asStateFlow()
 
     var spotifySpdcToken: String
         get() = _spotifySpdcTokenFlow.value
         set(value) {
             val trimmed = value.trim()
-            prefs.edit().putString("spotify_spdc_token", trimmed).apply()
+            com.varun.obsidian.core.security.SecureCredentialStore.putSecret(
+                context = context,
+                key = "spotify_spdc_token",
+                value = trimmed,
+                legacyPrefs = prefs,
+                legacyKey = "spotify_spdc_token"
+            )
             _spotifySpdcTokenFlow.value = trimmed
             com.varun.obsidian.core.data.canvas.SpotifyToken.invalidate()
+        }
+
+    // ── Privacy & Metadata Consent Controls ───────────────────────────────────
+    private val _privateOfflineSessionFlow = MutableStateFlow(
+        prefs.getBoolean("private_offline_session", false)
+    )
+    val privateOfflineSessionFlow: StateFlow<Boolean> = _privateOfflineSessionFlow.asStateFlow()
+
+    var privateOfflineSession: Boolean
+        get() = _privateOfflineSessionFlow.value
+        set(value) {
+            prefs.edit().putBoolean("private_offline_session", value).apply()
+            _privateOfflineSessionFlow.value = value
+        }
+
+    private val _localPrimaryLyricsOnlyFlow = MutableStateFlow(
+        prefs.getBoolean("local_primary_lyrics_only", false)
+    )
+    val localPrimaryLyricsOnlyFlow: StateFlow<Boolean> = _localPrimaryLyricsOnlyFlow.asStateFlow()
+
+    var localPrimaryLyricsOnly: Boolean
+        get() = _localPrimaryLyricsOnlyFlow.value
+        set(value) {
+            prefs.edit().putBoolean("local_primary_lyrics_only", value).apply()
+            _localPrimaryLyricsOnlyFlow.value = value
+        }
+
+    private val _privacyDisclosureAcceptedFlow = MutableStateFlow(
+        prefs.getBoolean("privacy_disclosure_accepted", false)
+    )
+    val privacyDisclosureAcceptedFlow: StateFlow<Boolean> = _privacyDisclosureAcceptedFlow.asStateFlow()
+
+    var privacyDisclosureAccepted: Boolean
+        get() = _privacyDisclosureAcceptedFlow.value
+        set(value) {
+            prefs.edit().putBoolean("privacy_disclosure_accepted", value).apply()
+            _privacyDisclosureAcceptedFlow.value = value
         }
 
     private val _spotifyCanvasAutoHideFlow = MutableStateFlow(prefs.getBoolean("spotify_canvas_auto_hide", false))

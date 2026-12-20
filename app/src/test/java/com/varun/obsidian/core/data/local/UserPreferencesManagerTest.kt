@@ -348,6 +348,8 @@ class UserPreferencesManagerTest {
                 "putString" -> { memory[args[0] as String] = args[1] as String; editorProxy }
                 "putInt" -> { memory[args[0] as String] = args[1] as Int; editorProxy }
                 "putStringSet" -> { memory[args[0] as String] = args[1] as Set<*>; editorProxy }
+                "remove" -> { memory.remove(args[0] as String); editorProxy }
+                "clear" -> { memory.clear(); editorProxy }
                 "apply", "commit" -> true
                 else -> null
             }

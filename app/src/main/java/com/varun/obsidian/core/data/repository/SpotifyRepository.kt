@@ -375,6 +375,7 @@ class SpotifyRepository @Inject constructor(
     }
 
     private fun fetchBoiduCanvas(query: String, artist: String): String? {
+        if (userPreferencesManager.privateOfflineSession) return null
         if (query.isBlank() || artist.isBlank()) return null
         try {
             val s = java.net.URLEncoder.encode(query, "UTF-8")

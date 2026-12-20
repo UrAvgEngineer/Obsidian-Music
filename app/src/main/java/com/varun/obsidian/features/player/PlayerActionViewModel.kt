@@ -347,6 +347,9 @@ class PlayerActionViewModel @Inject constructor(
         val linesToTranslate = if (currentLyrics.isNotEmpty()) currentLyrics else _lyricsState.value.lines
         if (linesToTranslate.isEmpty()) return null
 
+        if (userPreferencesManager.privateOfflineSession || userPreferencesManager.localPrimaryLyricsOnly) {
+            return null
+        }
         val cacheKey = translationCacheKey(mediaId, targetLanguage)
         val cached = translationCache[cacheKey]
         if (cached != null) {
