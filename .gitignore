@@ -8,8 +8,18 @@ build/
 # Local configuration & signing secrets
 local.properties
 keystore.properties
+.env
+.env.*
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.secret
+google-services.json
+firebase-debug.log*
+service-account*.json
 
 # Kotlin & Native CMake/NDK build cache
 .kotlin/
@@ -28,9 +38,25 @@ captures/
 *.hprof
 .DS_Store
 Thumbs.db
+desktop.ini
 
-# Logs & Built Packages
+# Logs, diagnostic exports, bugreports & captures (may contain PII or device info)
 *.log
+logcat*.txt
+*diagnostic*report*.txt
+Obsidian_Logs_*.txt
+bugreport-*.txt
+bugreport-*.zip
+dumpsys*.txt
+*.pcap
+*.pcapng
+*.har
+screen*.png
+screenshot*.png
+device_info*
+
+# Built Packages & Binaries
 *.apk
 *.aab
 *.exe
+*.zip

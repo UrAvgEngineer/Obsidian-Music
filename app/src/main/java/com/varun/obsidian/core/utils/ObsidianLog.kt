@@ -25,7 +25,7 @@ object ObsidianLog {
     }
 
     fun d(tag: String, message: String) {
-        if (verboseEnabled) Log.d(tag, message)
+        if (verboseEnabled) Log.d(tag, redactSensitiveMediaUris(message))
     }
 
     fun i(tag: String, message: String) {

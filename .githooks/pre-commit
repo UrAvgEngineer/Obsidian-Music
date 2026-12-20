@@ -1,0 +1,173 @@
+#!/bin/sh
+# Pre-commit hook: help prevent accidental commits of secrets, PII, non-noreply
+# emails, IPv4/IPv6 addresses, local user paths, or session cookies across ALL
+# staged files.
+# Enable with: git config --local core.hooksPath .githooks
+# Error messages intentionally NEVER print the detected value.
+
+set -e
+
+is_safe_email() {
+  case "$1" in
+    *@users.noreply.github.com|*@example.com) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_safe_ipv4() {
+  # Loopback (127.0.0.0/8), unspecified (0.0.0.0), RFC 5737 docs (192.0.2/24, 198.51.100/24, 203.0.113/24)
+  case "$1" in
+    0.0.0.0|127.*|192.0.2.*|198.51.100.*|203.0.113.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_valid_ipv4() {
+  ip="$1"
+  o1="${ip%%.*}"; rest="${ip#*.}"
+  o2="${rest%%.*}"; rest="${rest#*.}"
+  o3="${rest%%.*}"; o4="${rest#*.}"
+  case "$o4" in *.*) return 1 ;; esac
+  for o in "$o1" "$o2" "$o3" "$o4"; do
+    case "$o" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    if [ "$o" -lt 0 ] || [ "$o" -gt 255 ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+is_safe_ipv6() {
+  lower="$(printf '%s' "$1" | tr 'A-F' 'a-f')"
+  case "$lower" in
+    ::1|0:0:0:0:0:0:0:1|2001:db8:*|2001:0db8:*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+has_bad_ipv6() {
+  # Tokenize on characters outside [A-Za-z0-9_:], then reject tokens adjacent to
+  # letters/underscores or lacking digits (so code like Foo::class, .map(::fn),
+  # std::array passes), and check remaining IPv6 addresses against safe ranges.
+  printf '%s\n' "$1" | awk '
+    BEGIN { bad = 0 }
+    {
+      line = $0
+      gsub(/[^A-Za-z0-9_:]/, " ", line)
+      n = split(line, parts, / +/)
+      for (i = 1; i <= n; i++) {
+        tok = parts[i]
+        if (index(tok, ":") == 0) continue
+        if (tok !~ /^[0-9A-Fa-f:]+$/) continue
+        if (tok !~ /[0-9]/) continue
+        if (tok !~ /::/ && gsub(/:/, ":", tok) != 7) continue
+        if (tok ~ /^::$/ || tok ~ /^:::/) continue
+        if (tok !~ /::/ && tok !~ /^([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}$/) continue
+        # Must contain at least two colons to be an IPv6 literal (not e.g. 12:34)
+        if (gsub(/:/, ":", tok) < 2) continue
+        lower = tolower(tok)
+        if (lower == "::1" || lower == "0:0:0:0:0:0:0:1") continue
+        if (lower ~ /^2001:0?db8:/) continue
+        bad = 1
+        exit 1
+      }
+    }
+    END { exit bad }
+  '
+}
+
+# 1. Verify BOTH author and committer emails
+author_email="$(git var GIT_AUTHOR_IDENT | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
+if ! is_safe_email "$author_email"; then
+  echo "ERROR: Commit author email must use a GitHub noreply address or example.com." >&2
+  exit 1
+fi
+
+committer_email="$(git var GIT_COMMITTER_IDENT | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
+if ! is_safe_email "$committer_email"; then
+  echo "ERROR: Committer email must use a GitHub noreply address or example.com." >&2
+  exit 1
+fi
+
+# 2. Scan ALL staged files (no whole-file exclusions, deterministic diff output)
+diff="$(git diff --cached --unified=0 --no-color --no-ext-diff --no-textconv)"
+if [ -z "$diff" ]; then
+  exit 0
+fi
+
+# Keep ALL added lines including ones whose content starts with '+'; skip only real '+++ ' headers
+added="$(printf '%s\n' "$diff" | grep -E '^\+' | grep -vE '^\+\+\+ ' | sed 's/^+//' || true)"
+if [ -z "$added" ]; then
+  exit 0
+fi
+
+# Patterns built dynamically so this hook does not self-match
+pk_pat='-----BEG''IN (RSA |EC |DSA |OPENSSH |)PRIVATE KEY-----'
+aiza_pat='AI''za[0-9A-Za-z_\-]{35}'
+gh_pat='gh[pousr]''_[0-9A-Za-z]{36}'
+gh_fine_pat='github_''pat_[0-9A-Za-z_]{20,}'
+aws_pat='AK''IA[0-9A-Z]{16}'
+cookie_pat='(sp_''dc|SAP''ISID|__Secure-[13]PAP''ISID)[[:space:]]*=[[:space:]]*[A-Za-z0-9._~+/=-]{16,}'
+email_pat='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+win_home_pat='[A-Za-z]:\\{1,2}Us''ers\\{1,2}[^\\[:space:]"'"'"']+'
+unix_home_pat='(^|[^A-Za-z0-9_.-])(/Us''ers/|/ho''me/)[^/[:space:]"'"'"']+'
+unix_home_extract='(/Us''ers/|/ho''me/)[^/[:space:]"'"'"']+'
+
+# 3. Private keys
+if printf '%s\n' "$added" | grep -qE -e "$pk_pat"; then
+  echo "ERROR: Private key material detected in staged changes." >&2
+  exit 1
+fi
+
+# 4. API keys / tokens (including github_pat_)
+if printf '%s\n' "$added" | grep -qE -e "$aiza_pat" -e "$gh_pat" -e "$gh_fine_pat" -e "$aws_pat"; then
+  echo "ERROR: Possible API key or token detected in staged changes." >&2
+  exit 1
+fi
+
+# 5. Session cookies
+if printf '%s\n' "$added" | grep -qiE -e "$cookie_pat"; then
+  echo "ERROR: Possible session cookie value detected in staged changes." >&2
+  exit 1
+fi
+
+# 6. Non-noreply emails (allow only *@users.noreply.github.com and *@example.com)
+emails="$(printf '%s\n' "$added" | grep -oE -e "$email_pat" || true)"
+for em in $emails; do
+  if ! is_safe_email "$em"; then
+    echo "ERROR: Non-noreply email address detected in staged changes (only users.noreply.github.com and example.com are allowed)." >&2
+    exit 1
+  fi
+done
+
+# 7. Local user home paths (including escaped Windows paths; allow explicit placeholders)
+home_matches="$(printf '%s\n' "$added" | grep -oE -e "$win_home_pat" -e "$unix_home_pat" | grep -oE -e "$win_home_pat" -e "$unix_home_extract" || true)"
+for hm in $home_matches; do
+  seg="$(printf '%s' "$hm" | sed -E 's#.*[/\\]##')"
+  case "$seg" in
+    '...'|'<'*'>'|'user'|'example') ;;
+    *)
+      echo "ERROR: Local user home path detected in staged changes." >&2
+      exit 1
+      ;;
+  esac
+done
+
+# 8. Check EVERY IPv4 address on each line (allow only loopback, 0.0.0.0, and RFC 5737)
+ipv4s="$(printf '%s\n' "$added" | tr -c '0-9.\n' ' ' | grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' || true)"
+for ip in $ipv4s; do
+  if is_valid_ipv4 "$ip" && ! is_safe_ipv4 "$ip"; then
+    echo "ERROR: Non-exempt IPv4 address detected in staged changes (only loopback and RFC 5737 documentation ranges are allowed)." >&2
+    exit 1
+  fi
+done
+
+# 9. IPv6 addresses (require digit & non-code boundary; allow loopback ::1 and RFC 3849)
+if ! has_bad_ipv6 "$added"; then
+  echo "ERROR: Non-exempt IPv6 address detected in staged changes (only loopback and RFC 3849 documentation range are allowed)." >&2
+  exit 1
+fi
+
+exit 0
