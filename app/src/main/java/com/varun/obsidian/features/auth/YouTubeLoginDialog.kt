@@ -171,6 +171,9 @@ fun YouTubeLoginDialog(
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.databaseEnabled = true
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
                                 // Strip '; wv' and 'Version/X.X' so Google sees standard Chrome for Android mobile browser
                                 val rawUa = settings.userAgentString ?: ""
@@ -180,11 +183,41 @@ fun YouTubeLoginDialog(
                                 settings.userAgentString = cleanUa
 
                                 webViewClient = object : WebViewClient() {
+                                    private fun isAllowedAuthHost(rawUrl: String?): Boolean {
+                                        val uri = runCatching { android.net.Uri.parse(rawUrl ?: return false) }.getOrNull() ?: return false
+                                        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+                                        val host = uri.host?.lowercase(java.util.Locale.ROOT) ?: return false
+                                        return host == "music.youtube.com" ||
+                                            host == "youtube.com" ||
+                                            host.endsWith(".youtube.com") ||
+                                            host == "google.com" ||
+                                            host.endsWith(".google.com") ||
+                                            host == "gstatic.com" ||
+                                            host.endsWith(".gstatic.com")
+                                    }
+
+                                    private fun isExactMusicOrigin(rawUrl: String?): Boolean {
+                                        val uri = runCatching { android.net.Uri.parse(rawUrl ?: return false) }.getOrNull() ?: return false
+                                        return uri.scheme.equals("https", ignoreCase = true) &&
+                                            uri.host?.equals("music.youtube.com", ignoreCase = true) == true
+                                    }
+
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: android.webkit.WebResourceRequest?
+                                    ): Boolean {
+                                        return if (request?.isForMainFrame == true) {
+                                            !isAllowedAuthHost(request.url?.toString())
+                                        } else {
+                                            false
+                                        }
+                                    }
+
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
                                         if (url == null || isCheckingSession) return
 
-                                        if (url.startsWith(MUSIC_ORIGIN)) {
+                                        if (isExactMusicOrigin(url)) {
                                             val cookie = CookieManager.getInstance().getCookie(MUSIC_ORIGIN)
                                             if (cookie != null && UserAccountManager.hasApiSid(cookie)) {
                                                 view?.evaluateJavascript(YTCFG_PROBE) { result ->

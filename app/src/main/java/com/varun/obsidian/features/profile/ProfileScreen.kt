@@ -1898,11 +1898,24 @@ fun ProfileScreen(
                                             settings.domStorageEnabled = true
                                             settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
                                             settings.javaScriptCanOpenWindowsAutomatically = false
-                                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                            settings.allowFileAccess = false
+                                            settings.allowContentAccess = false
+                                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                             android.webkit.CookieManager.getInstance().setAcceptCookie(true)
                                             android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                             setBackgroundColor(android.graphics.Color.BLACK)
                                             webViewClient = object : android.webkit.WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(
+                                                    view: android.webkit.WebView?,
+                                                    request: android.webkit.WebResourceRequest?,
+                                                ): Boolean {
+                                                    if (request?.isForMainFrame != true) return false
+                                                    val uri = request.url ?: return true
+                                                    val host = uri.host?.lowercase(java.util.Locale.ROOT).orEmpty()
+                                                    val allowed = uri.scheme.equals("https", ignoreCase = true) &&
+                                                        (host == "tauri.localhost" || host == "monochrome.st" || host.endsWith(".monochrome.st"))
+                                                    return !allowed
+                                                }
                                                 override fun onReceivedError(
                                                     view: android.webkit.WebView?,
                                                     request: android.webkit.WebResourceRequest?,

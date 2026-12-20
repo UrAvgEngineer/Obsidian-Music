@@ -3,6 +3,7 @@
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,6 +32,15 @@ object RemoteLibraryTester {
                 raw
             } else {
                 "https://$raw"
+            }
+            val parsedUrl = fullUrl.toHttpUrlOrNull()
+                ?: throw IllegalArgumentException("Invalid WebDAV server URL")
+            val hasCredentials = username.isNotBlank() || password.isNotBlank()
+            if (hasCredentials && !parsedUrl.isHttps) {
+                throw IllegalArgumentException("HTTPS is required when sending WebDAV credentials")
+            }
+            if (!com.varun.obsidian.core.sources.addon.AddonClient.isAllowedUrlScheme(parsedUrl)) {
+                throw IllegalArgumentException("HTTPS is required for remote WebDAV servers")
             }
 
             val propfindXml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:propfind xmlns:D=\"DAV:\"><D:allprop/></D:propfind>"

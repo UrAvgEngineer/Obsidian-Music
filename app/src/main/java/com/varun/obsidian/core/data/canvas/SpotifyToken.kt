@@ -137,8 +137,27 @@ object SpotifyToken {
         }
     }
 
+    private val SP_DC_REGEX = Regex("^[A-Za-z0-9._~%+\\-=/]+$")
+    private val ALLOWED_SPOTIFY_WEBVIEW_HOSTS = setOf("open.spotify.com", "accounts.spotify.com")
+
+    private fun isAllowedSpotifyUrl(url: String?): Boolean {
+        val uri = runCatching { android.net.Uri.parse(url ?: return false) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host?.lowercase(java.util.Locale.ROOT) in ALLOWED_SPOTIFY_WEBVIEW_HOSTS
+    }
+
+    private fun isOpenSpotifyUrl(url: String?): Boolean {
+        val uri = runCatching { android.net.Uri.parse(url ?: return false) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host?.equals("open.spotify.com", ignoreCase = true) == true
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun harvestViaWebView(context: Context, cookie: String): HarvestedToken? {
+        if (!SP_DC_REGEX.matches(cookie)) {
+            ObsidianLog.w(TAG, "Rejected malformed sp_dc cookie value")
+            return null
+        }
         val deferred = CompletableDeferred<HarvestedToken?>()
 
         val cookieManager = CookieManager.getInstance().apply {
@@ -158,6 +177,7 @@ object SpotifyToken {
                 settings.mediaPlaybackRequiresUserGesture = true
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
+                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.userAgentString = CANVAS_UA
                 cookieManager.setAcceptThirdPartyCookies(this, true)
                 addJavascriptInterface(TokenBridge(deferred), BRIDGE_NAME)
@@ -168,14 +188,29 @@ object SpotifyToken {
                 }
 
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: android.webkit.WebResourceRequest?
+                    ): Boolean {
+                        return if (request?.isForMainFrame == true) {
+                            !isAllowedSpotifyUrl(request.url?.toString())
+                        } else {
+                            false
+                        }
+                    }
+
                     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                         super.onPageStarted(view, url, favicon)
-                        view.evaluateJavascript(HOOK_SCRIPT, null)
+                        if (isOpenSpotifyUrl(url)) {
+                            view.evaluateJavascript(HOOK_SCRIPT, null)
+                        }
                     }
 
                     override fun onPageFinished(view: WebView, url: String?) {
                         super.onPageFinished(view, url)
-                        view.evaluateJavascript(HOOK_SCRIPT, null)
+                        if (isOpenSpotifyUrl(url)) {
+                            view.evaluateJavascript(HOOK_SCRIPT, null)
+                        }
                     }
                 }
                 loadUrl("https://open.spotify.com/")

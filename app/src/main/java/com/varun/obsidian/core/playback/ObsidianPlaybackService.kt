@@ -2395,17 +2395,21 @@ class ObsidianPlaybackService : MediaSessionService() {
                     controller: MediaSession.ControllerInfo
                 ): MediaSession.ConnectionResult {
                     val connectionResult = super.onConnect(session, controller)
-                    val availableSessionCommands = connectionResult.availableSessionCommands
+                    val isOwnApp = controller.packageName == packageName
+                    val availableCommandsBuilder = connectionResult.availableSessionCommands
                         .buildUpon()
                         .add(likeCommand)
-                        .add(cancelXfadeCmd)
-                        .add(skipNextXfadeCmd)
-                        .add(skipPrevXfadeCmd)
-                        .add(seekCmd)
-                        .add(swapVersionCmd)
-                        .add(manualUpgradeCmd)
-                        .add(revertOriginalCmd)
-                        .build()
+                    if (isOwnApp) {
+                        availableCommandsBuilder
+                            .add(cancelXfadeCmd)
+                            .add(skipNextXfadeCmd)
+                            .add(skipPrevXfadeCmd)
+                            .add(seekCmd)
+                            .add(swapVersionCmd)
+                            .add(manualUpgradeCmd)
+                            .add(revertOriginalCmd)
+                    }
+                    val availableSessionCommands = availableCommandsBuilder.build()
                         
                     val availablePlayerCommands = connectionResult.availablePlayerCommands
                         .buildUpon()
@@ -2425,6 +2429,9 @@ class ObsidianPlaybackService : MediaSessionService() {
                     customCommand: SessionCommand,
                     args: Bundle
                 ): ListenableFuture<SessionResult> {
+                    if (customCommand.customAction != "ACTION_LIKE" && controller.packageName != packageName) {
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
+                    }
                     when (customCommand.customAction) {
                         "ACTION_LIKE" -> handleLikeCommand()
                         ACTION_CANCEL_CROSSFADE -> {
