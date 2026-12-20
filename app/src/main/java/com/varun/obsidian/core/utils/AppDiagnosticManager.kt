@@ -265,8 +265,7 @@ object AppDiagnosticManager {
 
     /**
      * Compiles an exhaustive, modern Obsidian diagnostic report covering:
-     * - System, hardware, battery, and network environment
-     * - JVM memory, heap allocation, and internal storage
+     * - Minimal non-identifying platform version & app build info
      * - Dual-player audio playback engine & FLAC lossless pipeline
      * - JadOO DSP Equalizer state (15 bands, analog bass, DBFB, HDR, surround)
      * - Feature modules (Canvas, Lyrics, Update banner, Downloads)
@@ -276,110 +275,34 @@ object AppDiagnosticManager {
      */
     fun generateDiagnosticReport(context: Context): File {
         val sb = java.lang.StringBuilder()
-        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US)
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val now = System.currentTimeMillis()
-        val reportId = UUID.randomUUID().toString()
 
         sb.appendLine("================================================================================")
         sb.appendLine("                 OBSIDIAN ADVANCED DIAGNOSTIC & CRASH REPORT                   ")
         sb.appendLine("================================================================================")
-        sb.appendLine("Report ID: $reportId")
-        sb.appendLine("Generated: ${sdf.format(Date(now))}")
-        sb.appendLine("Device Boot Uptime: ${formatDuration(SystemClock.elapsedRealtime())}")
+        sb.appendLine("Generated: ${sdf.format(Date(now))} (device-identifying fields omitted)")
         sb.appendLine()
 
-        // ── 1. DEVICE & OPERATING SYSTEM ──
-        sb.appendLine("── [1. DEVICE & HARDWARE ENVIRONMENT] ──────────────────────────────────────────")
-        sb.appendLine("Brand / Manufacturer : ${Build.BRAND} / ${Build.MANUFACTURER}")
-        sb.appendLine("Device Model         : ${Build.MODEL} (${Build.DEVICE})")
-        sb.appendLine("Product Board        : ${Build.PRODUCT} / ${Build.BOARD}")
-        sb.appendLine("Hardware             : ${Build.HARDWARE}")
-        sb.appendLine("Supported ABIs       : ${Build.SUPPORTED_ABIS.joinToString(", ")}")
+        // ── 1. MINIMAL PLATFORM ENVIRONMENT (NON-IDENTIFYING) ──
+        sb.appendLine("── [1. PLATFORM ENVIRONMENT] ───────────────────────────────────────────────────")
         sb.appendLine("Android OS Version   : Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-        sb.appendLine("Security Patch Level : ${Build.VERSION.SECURITY_PATCH}")
-        sb.appendLine("Display Metrics      : ${context.resources.displayMetrics.widthPixels}x${context.resources.displayMetrics.heightPixels} (${context.resources.displayMetrics.densityDpi} dpi)")
-
-        // Battery
-        val batteryStatus = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val batteryLevel = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val batteryScale = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-        val isCharging = batteryStatus?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) == BatteryManager.BATTERY_STATUS_CHARGING
-        val batteryPct = if (batteryLevel >= 0 && batteryScale > 0) (batteryLevel * 100 / batteryScale) else -1
-        sb.appendLine("Battery Level        : ${if (batteryPct >= 0) "$batteryPct%" else "Unknown"} (Charging: $isCharging)")
-
-        // Network
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val activeNetwork = cm?.activeNetwork
-        val caps = cm?.getNetworkCapabilities(activeNetwork)
-        val netType = when {
-            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
-            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Cellular Data"
-            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
-            caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true -> "VPN"
-            else -> "Disconnected / Offline"
-        }
-        sb.appendLine("Network Connection   : $netType")
         sb.appendLine()
 
-        // ── 2. APPLICATION BUILD & STORAGE ──
-        sb.appendLine("── [2. APPLICATION BUILD & STORAGE] ───────────────────────────────────────────")
+        // ── 2. APPLICATION BUILD ──
+        sb.appendLine("── [2. APPLICATION BUILD] ──────────────────────────────────────────────────────")
         try {
             val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
             val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
             sb.appendLine("Package Name         : ${context.packageName}")
             sb.appendLine("App Version Name     : ${pInfo.versionName}")
             sb.appendLine("App Version Code     : $vCode")
-            sb.appendLine("First Installed      : ${sdf.format(Date(pInfo.firstInstallTime))}")
-            sb.appendLine("Last Updated         : ${sdf.format(Date(pInfo.lastUpdateTime))}")
             sb.appendLine("Media3 Version       : ${androidx.media3.common.MediaLibraryInfo.VERSION}")
             sb.appendLine("Coil / OkHttp        : 2.6.0 / 4.12.0")
             sb.appendLine("Reduced Effects Mode : ${com.varun.obsidian.core.utils.PerformanceMode.isReducedEffects()}")
-            val nativeLibs = runCatching {
-                File(context.applicationInfo.nativeLibraryDir.orEmpty()).listFiles()
-                    ?.filter { it.name.endsWith(".so") }
-                    ?.map { it.name }
-                    ?.sorted()
-                    .orEmpty()
-            }.getOrDefault(emptyList())
-            sb.appendLine("Native Libraries     : ${nativeLibs.joinToString(", ").ifEmpty { "none" }}")
         } catch (e: Exception) {
-            sb.appendLine("App Version          : Unavailable (${e.message})")
+            sb.appendLine("App Version          : Unavailable (${e.javaClass.simpleName})")
         }
-
-        // Memory & Heap
-        val rt = Runtime.getRuntime()
-        val totalMemMb = rt.totalMemory() / (1024 * 1024)
-        val freeMemMb = rt.freeMemory() / (1024 * 1024)
-        val maxMemMb = rt.maxMemory() / (1024 * 1024)
-        val usedMemMb = totalMemMb - freeMemMb
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val memInfo = ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
-
-        val maxPct = if (maxMemMb > 0L) (usedMemMb * 100L / maxMemMb).toInt() else 0
-        sb.appendLine("JVM Heap Allocated   : ${usedMemMb} MB / ${maxMemMb} MB ($maxPct% of max, Committed: ${totalMemMb} MB)")
-        if (memInfo != null) {
-            val availMb = memInfo.availMem / (1024 * 1024)
-            val totalSysMb = memInfo.totalMem / (1024 * 1024)
-            sb.appendLine("System RAM Available : ${availMb} MB / ${totalSysMb} MB (Low Memory: ${memInfo.lowMemory})")
-        }
-
-        // Internal Storage
-        try {
-            val stat = StatFs(Environment.getDataDirectory().path)
-            val availBytes = stat.availableBlocksLong * stat.blockSizeLong
-            val totalBytes = stat.blockCountLong * stat.blockSizeLong
-            sb.appendLine("Internal Storage     : ${availBytes / (1024 * 1024 * 1024)} GB free of ${totalBytes / (1024 * 1024 * 1024)} GB")
-        } catch (e: Exception) {
-            // Ignored
-        }
-
-        // Cache sizes (FlacCacheManager stores in filesDir/lossless_cache; include legacy dir if present)
-        val flacCache = File(context.filesDir, "lossless_cache")
-        val legacyFlacCache = File(context.cacheDir, "flac_cache")
-        val flacBytes = listOf(flacCache, legacyFlacCache)
-            .filter { it.exists() }
-            .sumOf { dir -> dir.walk().filter { it.isFile }.sumOf { it.length() } }
-        sb.appendLine("FLAC Cache Size      : ${formatCacheSizeMb(flacBytes)}")
         sb.appendLine()
 
         // ── 3. AUDIO PLAYBACK & LOSSLESS ENGINE STATE ──
@@ -658,6 +581,10 @@ private val BEARER_TOKEN_REGEX = Regex("""(?i)\b(Bearer|SAPISIDHASH)\s+[A-Za-z0-
 private val COOKIE_HEADER_REGEX = Regex("""(?i)\b((?:Set-)?Cookie\s*[:=]\s*)[^\r\n]+""")
 private val SENSITIVE_KV_REGEX = Regex("""(?i)\b((?:SAPISID|__Secure-3PAPISID|__Secure-1PAPISID|sp_dc|access_token|refresh_token|api[_-]?key|token|sig|signature|auth)\s*[=:]\s*)[^\s&;"',}]+""")
 private val EMAIL_REGEX = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
+private val IPV4_REGEX = Regex("""\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b""")
+private val IPV6_REGEX = Regex("""\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b|\b(?:[0-9A-Fa-f]{1,4}:){1,7}:\b|::(?:[0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4}\b""")
+private val MAC_REGEX = Regex("""\b(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b""")
+private val USER_HOME_PATH_REGEX = Regex("""(?i)(?:[A-Za-z]:\\Users\\|/Users/|/home/)[^\s"'\\/;]+""")
 
 internal fun redactSensitiveMediaUris(text: String): String {
     var out = SAF_URI_REGEX.replace(text) { m ->
@@ -675,11 +602,25 @@ internal fun redactSensitiveMediaUris(text: String): String {
         val ext = AUDIO_EXT_REGEX.find(m.value)?.groupValues?.get(1).orEmpty()
         "<LOCAL_PATH_REDACTED>$ext"
     }
+    out = USER_HOME_PATH_REGEX.replace(out, "<USER_PATH_REDACTED>")
     out = AUTH_HEADER_REGEX.replace(out) { m -> "${m.groupValues[1]}<REDACTED>" }
     out = BEARER_TOKEN_REGEX.replace(out) { m -> "${m.groupValues[1]} <REDACTED>" }
     out = COOKIE_HEADER_REGEX.replace(out) { m -> "${m.groupValues[1]}<REDACTED>" }
     out = SENSITIVE_KV_REGEX.replace(out) { m -> "${m.groupValues[1]}<REDACTED>" }
     out = EMAIL_REGEX.replace(out, "<EMAIL_REDACTED>")
+    out = MAC_REGEX.replace(out, "<MAC_REDACTED>")
+    out = IPV4_REGEX.replace(out, "<IP_REDACTED>")
+    out = IPV6_REGEX.replace(out, "<IP_REDACTED>")
+    // Scrub runtime device identifiers (guarded for JVM unit tests where Build.* may be null)
+    val deviceTokens = runCatching {
+        listOfNotNull(Build.MODEL, Build.DEVICE, Build.PRODUCT, Build.HARDWARE)
+            .map { it.trim() }
+            .filter { it.length >= 3 && !it.equals("unknown", ignoreCase = true) }
+            .distinct()
+    }.getOrDefault(emptyList())
+    for (token in deviceTokens) {
+        out = out.replace(token, "<DEVICE_REDACTED>", ignoreCase = true)
+    }
     return out
 }
 

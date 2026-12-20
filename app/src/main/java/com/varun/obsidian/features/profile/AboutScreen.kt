@@ -94,7 +94,7 @@ fun AboutScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "${preview.lineCount} lines • ${(preview.sizeBytes / 1024).coerceAtLeast(1)} KB\nIncludes device specs, audio state, DSP settings, crash traces, and app logcat. Cookies, tokens, auth headers, emails, and local media paths are automatically redacted.",
+                    text = "${preview.lineCount} lines • ${(preview.sizeBytes / 1024).coerceAtLeast(1)} KB\nIncludes app version, Android API level, audio state, DSP settings, crash traces, and app logcat. Device identifiers, IPs, MACs, cookies, tokens, auth headers, emails, and local paths are omitted or redacted.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFA1A7B5)
                 )

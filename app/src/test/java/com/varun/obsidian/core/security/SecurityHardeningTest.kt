@@ -49,7 +49,9 @@ class SecurityHardeningTest {
     @Test
     fun diagnosticRedactionMasksTokensCookiesHeadersAndEmails() {
         val sample = "Authorization: Bearer secret123 Cookie: SAPISID=abc123; sp_dc=xyz789 " +
-            "https://example.com/stream?sig=mySig&apiKey=myKey user@example.com"
+            "https://example.com/stream?sig=mySig&apiKey=myKey user@example.com " +
+            "ip=192.168.1.42 ipv6=2001:0db8:85a3:0000:0000:8a2e:0370:7334 " +
+            "mac=AA:BB:CC:DD:EE:FF path=C:\\Users\\alice\\project"
         val redacted = redactSensitiveMediaUris(sample)
         assertFalse(redacted.contains("secret123"))
         assertFalse(redacted.contains("abc123"))
@@ -57,6 +59,10 @@ class SecurityHardeningTest {
         assertFalse(redacted.contains("mySig"))
         assertFalse(redacted.contains("myKey"))
         assertFalse(redacted.contains("user@example.com"))
+        assertFalse(redacted.contains("192.168.1.42"))
+        assertFalse(redacted.contains("2001:0db8:85a3"))
+        assertFalse(redacted.contains("AA:BB:CC:DD:EE:FF"))
+        assertFalse(redacted.contains("alice"))
     }
 
     @Test
