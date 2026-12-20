@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting an issue! Please fill out the details below so maintainers can investigate quickly.
+        Thank you for reporting an issue! For your privacy, **do not include** personal emails, real names, device serial numbers, hostnames, IP/MAC addresses, cookies, tokens, or local user paths.
   - type: input
     id: app-version
     attributes:
@@ -18,8 +18,9 @@ body:
   - type: input
     id: android-version
     attributes:
-      label: Android Version & Device
-      placeholder: "e.g. Android 15, Pixel 8"
+      label: Android OS Version (non-identifying)
+      description: Provide OS release and API level only. Do not include serial number or personal identifiers.
+      placeholder: "e.g. Android 14 (API 34)"
     validations:
       required: true
   - type: textarea
@@ -48,7 +49,7 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs / Screenshots
-      description: Paste any relevant logcat output or screenshots.
+      label: Redacted Logs / Screenshots
+      description: Paste only redacted diagnostic output (Settings -> About -> Download App Logs includes a preview and redacts tokens, cookies, emails, IPs, paths, and device IDs). Double-check before posting.
     validations:
       required: false

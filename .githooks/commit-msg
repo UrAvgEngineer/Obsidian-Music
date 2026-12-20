@@ -1,0 +1,32 @@
+#!/bin/sh
+# Commit-msg hook: reject commit messages containing personal emails, IPs,
+# local user paths, or obvious secrets/tokens.
+
+msg_file="$1"
+msg="$(cat "$msg_file")"
+
+non_noreply="$(printf '%s\n' "$msg" | grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | grep -vE '(@users\.noreply\.github\.com$|@example\.com$)' || true)"
+if [ -n "$non_noreply" ]; then
+  echo "ERROR: Commit message contains a non-noreply email address." >&2
+  exit 1
+fi
+
+if printf '%s\n' "$msg" | grep -qE '([A-Za-z]:\\Users\\[^\\[:space:]]+|/Users/[^/[:space:]]+|/home/[^/[:space:]]+)'; then
+  echo "ERROR: Commit message contains a local user home path." >&2
+  exit 1
+fi
+
+if printf '%s\n' "$msg" | grep -qE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b'; then
+  non_safe_ip="$(printf '%s\n' "$msg" | grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' | grep -vE '^(127\.0\.0\.1|0\.0\.0\.0|1\.1\.1\.1|8\.8\.8\.8)$' || true)"
+  if [ -n "$non_safe_ip" ]; then
+    echo "ERROR: Commit message contains an IP address." >&2
+    exit 1
+  fi
+fi
+
+if printf '%s\n' "$msg" | grep -qE '(AIza[0-9A-Za-z_\-]{35}|gh[pousr]_[0-9A-Za-z]{36}|AKIA[0-9A-Z]{16})'; then
+  echo "ERROR: Commit message contains a possible API key or token." >&2
+  exit 1
+fi
+
+exit 0

@@ -40,3 +40,17 @@ Out of scope:
 ## Safe harbor
 
 We will not pursue or support legal action against anyone who researches security issues in good faith under this policy: stay within scope, do not access or alter other users' data, and allow reasonable time to resolve the issue before public disclosure.
+
+## Security-First & Privacy / Anonymization Standards
+
+This project enforces a strict **security-first** and **privacy-by-default** posture with no compromises:
+
+- **Fail closed:** Cryptographic, Android Keystore, APK signature, SHA-256 checksum, and authentication failures must fail closed rather than falling back to insecure behavior.
+- **Encrypted at rest:** Session cookies and tokens must be stored with Android Keystore AES-256-GCM encryption (with AAD binding) and excluded from cloud/device backups.
+- **No secrets, PII, or tracking identifiers:** Source code, logs, diagnostic exports, commit messages, PR descriptions, and issue reports must never contain:
+  - API keys, passwords, cookies (`SAPISID*`, `sp_dc`), bearer/session tokens, or signing keys.
+  - Real names or personal email addresses (use GitHub username and `users.noreply.github.com` email only).
+  - Device serial numbers, hardware IDs, device model/fingerprint/hostname, OS usernames, or local user paths (`C:\Users\...`, `/Users/...`, `/home/...`).
+  - IP addresses, MAC addresses, or unredacted media/auth URLs.
+- **Anonymized diagnostics:** Exported diagnostic logs include only non-identifying platform info (Android OS version/API level) and redact tokens, headers, cookies, emails, IPs, MACs, user paths, media URIs, and runtime device identifiers.
+- **Zero-network region detection:** Prefer on-device signals (`TelephonyManager`, `Locale`) over external IP geolocation services.

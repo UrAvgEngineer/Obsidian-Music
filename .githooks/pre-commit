@@ -1,0 +1,45 @@
+#!/bin/sh
+# Pre-commit hook: block accidental commits of secrets, PII, local user paths,
+# or device/machine identifiers. Enable with: git config --local core.hooksPath .githooks
+
+set -e
+
+author_email="$(git var GIT_AUTHOR_IDENT | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
+case "$author_email" in
+  *@users.noreply.github.com|*@example.com) ;;
+  *)
+    echo "ERROR: Commit author email must be a GitHub noreply address (<id>+<username>@users.noreply.github.com)." >&2
+    echo "Got: $author_email" >&2
+    exit 1
+    ;;
+esac
+
+diff="$(git diff --cached --unified=0 -- . ':!.githooks/*' ':!AGENTS.md' ':!SECURITY.md' ':!CONTRIBUTING.md' ':!.github/*' ':!*Test.kt')"
+if [ -z "$diff" ]; then
+  exit 0
+fi
+
+# Check added lines only
+added="$(printf '%s\n' "$diff" | grep -E '^\+[^+]' || true)"
+
+if printf '%s\n' "$added" | grep -qE -e '-----BEGIN (RSA |EC |DSA |OPENSSH |)PRIVATE KEY-----'; then
+  echo "ERROR: Private key detected in staged changes." >&2
+  exit 1
+fi
+
+if printf '%s\n' "$added" | grep -qE '(AIza[0-9A-Za-z_\-]{35}|gh[pousr]_[0-9A-Za-z]{36}|AKIA[0-9A-Z]{16})'; then
+  echo "ERROR: Possible API key / token detected in staged changes." >&2
+  exit 1
+fi
+
+if printf '%s\n' "$added" | grep -qE '([A-Za-z]:\\Users\\[^\\[:space:]]+|/Users/[^/[:space:]]+|/home/[^/[:space:]]+)'; then
+  echo "ERROR: Local user home path detected in staged changes." >&2
+  exit 1
+fi
+
+if printf '%s\n' "$added" | grep -qiE '(sp_dc|SAPISID|__Secure-[13]PAPISID)[[:space:]]*=[[:space:]]*[A-Za-z0-9._~+/=-]{16,}'; then
+  echo "ERROR: Possible session cookie value detected in staged changes." >&2
+  exit 1
+fi
+
+exit 0

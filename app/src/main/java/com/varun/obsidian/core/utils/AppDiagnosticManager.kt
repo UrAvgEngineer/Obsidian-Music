@@ -613,10 +613,22 @@ internal fun redactSensitiveMediaUris(text: String): String {
     out = IPV6_REGEX.replace(out, "<IP_REDACTED>")
     // Scrub runtime device identifiers (guarded for JVM unit tests where Build.* may be null)
     val deviceTokens = runCatching {
-        listOfNotNull(Build.MODEL, Build.DEVICE, Build.PRODUCT, Build.HARDWARE)
+        listOfNotNull(
+            Build.MODEL,
+            Build.MANUFACTURER,
+            Build.BRAND,
+            Build.DEVICE,
+            Build.PRODUCT,
+            Build.HARDWARE,
+            Build.BOARD,
+            Build.HOST,
+            Build.DISPLAY,
+            Build.FINGERPRINT
+        )
             .map { it.trim() }
             .filter { it.length >= 3 && !it.equals("unknown", ignoreCase = true) }
             .distinct()
+            .sortedByDescending { it.length }
     }.getOrDefault(emptyList())
     for (token in deviceTokens) {
         out = out.replace(token, "<DEVICE_REDACTED>", ignoreCase = true)

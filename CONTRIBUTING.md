@@ -61,6 +61,20 @@ For audio changes: application telemetry must not be presented as proof of physi
 
 Distinguish clearly between source metadata, decoder format, internal DSP format, `AudioTrack` output, AudioFlinger/HAL state, and advertised device capability.
 
+## Privacy, Anonymization & Git Identity
+This repository follows a strict **security-first** policy with **zero secrets, PII, or device/computer identifiers** in code, logs, commits, PRs, or issues:
+- Use your **GitHub username** and **GitHub noreply email** for commits (never your real name or personal email):
+  ```bash
+  git config --local user.name "<github-username>"
+  git config --local user.email "<id>+<github-username>@users.noreply.github.com"
+  ```
+- Enable the repository's pre-commit and commit-msg hygiene hooks:
+  ```bash
+  git config --local core.hooksPath .githooks
+  ```
+- Never include serial numbers, device models/codenames/fingerprints, hostnames, OS usernames, local home paths (`C:\Users\...`, `/Users/...`, `/home/...`), IP/MAC addresses, real names, personal emails, tokens, or cookies in commits, PR descriptions, logs, or test artifacts.
+- Refer to test hardware generically (e.g., `Android 14 (API 34) test device`).
+
 ## Review Process
 All pull requests require review and approval by repository maintainers before merging. Maintainers review changes for correctness, architecture fit, and maintainability.
 
