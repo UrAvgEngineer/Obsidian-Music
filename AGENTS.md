@@ -17,12 +17,32 @@ Never commit, log, or include any of the following in source code, comments, tes
 - Network identifiers: IP addresses (IPv4/IPv6), MAC addresses, BSSID/SSID, or unredacted query strings containing tokens/signatures.
 
 ## 3. Logging & Diagnostics
-- Always route app logs through `ObsidianLog` (never raw `android.util.Log` or `println` for runtime/user data).
+- Always route **new** app logs through `ObsidianLog` (never raw `android.util.Log` or `println` for runtime/user data).
 - Ensure every log message and exported diagnostic report passes through redaction (`redactSensitiveMediaUris`).
 - Export only non-identifying platform info (e.g., generic Android OS release and API level). Never export `Build.MODEL`, `Build.MANUFACTURER`, `Build.DEVICE`, `Build.FINGERPRINT`, `Build.SERIAL`, `Build.HOST`, IPs, or emails.
+- **Known debt (existing direct `android.util.Log` calls — do not migrate in unrelated PRs):**
+  - `app/src/main/java/com/varun/obsidian/core/audio/DspChain.kt` (1)
+  - `app/src/main/java/com/varun/obsidian/core/audio/PrecisionAudioSink.kt` (2)
+  - `app/src/main/java/com/varun/obsidian/core/audio/dsp/AnalogBassEngine.kt` (1)
+  - `app/src/main/java/com/varun/obsidian/core/audio/dsp/DigitalFilterEngine.kt` (1)
+  - `app/src/main/java/com/varun/obsidian/core/audio/dsp/DspEngine.kt` (31)
+  - `app/src/main/java/com/varun/obsidian/core/audio/dsp/JadooDspManager.kt` (2)
+  - `app/src/main/java/com/varun/obsidian/core/playback/CrossfadeEngine.kt` (24)
+  - `app/src/main/java/com/varun/obsidian/core/playback/DolbyManager.kt` (9)
+  - `app/src/main/java/com/varun/obsidian/core/playback/ObsidianPlaybackService.kt` (35)
+  - `app/src/main/java/com/varun/obsidian/core/playback/PlaybackController.kt` (4)
+  - `app/src/main/java/com/varun/obsidian/core/playback/QueueCheckpoint.kt` (2)
+  - `app/src/main/java/com/varun/obsidian/core/ui/FrozenPlayerGlass.kt` (2)
+  - `app/src/main/java/com/varun/obsidian/core/utils/ObsidianCrashHandler.kt` (1)
+  - `app/src/main/java/com/varun/obsidian/features/category/FolderViewModel.kt` (1)
+  - `app/src/main/java/com/varun/obsidian/features/home/data/repository/HomeRepository.kt` (3)
+  - `app/src/main/java/com/varun/obsidian/features/player/CanvasArtworkPlayer.kt` (1)
+  - `app/src/main/java/com/varun/obsidian/features/profile/SpotifyIntegrationViewModel.kt` (1)
+  - `app/src/main/java/com/varun/obsidian/features/widget/ObsidianWidgetProvider.kt` (3)
+  - `app/src/main/java/com/varun/obsidian/features/widget/WidgetPersistence.kt` (1)
 
 ## 4. Verification & Git Hygiene
 - Run unit tests and debug build verification before committing (`./gradlew testDebugUnitTest assembleDebug`).
 - Configure repository git hooks: `git config core.hooksPath .githooks`.
 - Verify git identity before committing: `git config user.name` (GitHub username only) and `git config user.email` (`users.noreply.github.com`).
-- When reporting test results in PRs or commits, refer to test devices generically (e.g., `Android 14 (API 34) test device`), never by serial number, hostname, or personal identifier.
+- **Never put adb serials or device models in PR text, commit messages, or issues — GitHub keeps edit history.** Refer to test devices generically (e.g., `Android 14 (API 34) test device`).

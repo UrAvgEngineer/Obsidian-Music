@@ -101,4 +101,23 @@ class SecurityHardeningTest {
             )
         )
     }
+
+    @Test
+    fun deviceTokenRedactionUsesWordBoundariesAndPreservesHostnamesAndGenericWords() {
+        val sample = "Stream failed on https://rr1---sn-abc.googlevideo.com/videoplayback " +
+            "from google api; crash on Acme One. device acmephone. acmephone-user sdk-acmephone-user " +
+            "board=qcom host=acmephone.example.com"
+        val redacted = redactSensitiveMediaUris(
+            text = sample,
+            deviceTokens = listOf("google", "acmephone", "Acme One", "qcom")
+        )
+        assertTrue("Hostname googlevideo.com must survive brand='google'", redacted.contains("googlevideo.com"))
+        assertTrue("Generic brand word 'google' must not be stripped", redacted.contains("from google api"))
+        assertTrue("Generic board name 'qcom' must not be stripped", redacted.contains("board=qcom"))
+        assertTrue("Hostname containing codename must survive", redacted.contains("acmephone.example.com"))
+        assertFalse("Trailing period model must be redacted", redacted.contains("Acme One"))
+        assertFalse("Trailing period codename must be redacted", redacted.contains("device acmephone."))
+        assertFalse("Hyphenated build token acmephone-user must be redacted", redacted.contains("acmephone-user"))
+        assertFalse("Hyphenated build token sdk-acmephone-user must be redacted", redacted.contains("sdk-acmephone-user"))
+    }
 }

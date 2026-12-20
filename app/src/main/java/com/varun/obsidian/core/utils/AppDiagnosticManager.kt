@@ -586,7 +586,37 @@ private val IPV6_REGEX = Regex("""\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b|\
 private val MAC_REGEX = Regex("""\b(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b""")
 private val USER_HOME_PATH_REGEX = Regex("""(?i)(?:[A-Za-z]:\\Users\\|/Users/|/home/)[^\s"'\\/;]+""")
 
-internal fun redactSensitiveMediaUris(text: String): String {
+private val GENERIC_DEVICE_TOKENS = setOf(
+    "google", "android", "generic", "unknown", "default", "phone", "mobile",
+    "device", "board", "hardware", "qcom", "qualcomm", "mediatek", "samsung",
+    "xiaomi", "oneplus", "sony", "motorola", "nokia", "oppo", "vivo", "realme",
+    "huawei", "honor", "asus", "nothing", "lenovo", "lg", "sdk", "emulator",
+    "arm", "arm64", "x86", "x86_64"
+)
+
+private fun runtimeDeviceTokens(): List<String> = runCatching {
+    listOfNotNull(
+        Build.MODEL,
+        Build.MANUFACTURER,
+        Build.BRAND,
+        Build.DEVICE,
+        Build.PRODUCT,
+        Build.HARDWARE,
+        Build.BOARD,
+        Build.HOST,
+        Build.DISPLAY,
+        Build.FINGERPRINT
+    )
+        .map { it.trim() }
+        .filter { it.length >= 3 && it.lowercase(Locale.ROOT) !in GENERIC_DEVICE_TOKENS }
+        .distinct()
+        .sortedByDescending { it.length }
+}.getOrDefault(emptyList())
+
+internal fun redactSensitiveMediaUris(
+    text: String,
+    deviceTokens: List<String> = runtimeDeviceTokens(),
+): String {
     var out = SAF_URI_REGEX.replace(text) { m ->
         val authority = m.groupValues[1]
         val ext = AUDIO_EXT_REGEX.find(m.value)?.groupValues?.get(1).orEmpty()
@@ -611,27 +641,15 @@ internal fun redactSensitiveMediaUris(text: String): String {
     out = MAC_REGEX.replace(out, "<MAC_REDACTED>")
     out = IPV4_REGEX.replace(out, "<IP_REDACTED>")
     out = IPV6_REGEX.replace(out, "<IP_REDACTED>")
-    // Scrub runtime device identifiers (guarded for JVM unit tests where Build.* may be null)
-    val deviceTokens = runCatching {
-        listOfNotNull(
-            Build.MODEL,
-            Build.MANUFACTURER,
-            Build.BRAND,
-            Build.DEVICE,
-            Build.PRODUCT,
-            Build.HARDWARE,
-            Build.BOARD,
-            Build.HOST,
-            Build.DISPLAY,
-            Build.FINGERPRINT
-        )
-            .map { it.trim() }
-            .filter { it.length >= 3 && !it.equals("unknown", ignoreCase = true) }
-            .distinct()
-            .sortedByDescending { it.length }
-    }.getOrDefault(emptyList())
-    for (token in deviceTokens) {
-        out = out.replace(token, "<DEVICE_REDACTED>", ignoreCase = true)
+    // Scrub specific runtime device identifiers on word boundaries only, preserving hostnames and ordinary words
+    val filteredTokens = deviceTokens
+        .map { it.trim() }
+        .filter { it.length >= 3 && it.lowercase(Locale.ROOT) !in GENERIC_DEVICE_TOKENS }
+        .distinct()
+        .sortedByDescending { it.length }
+    for (token in filteredTokens) {
+        val boundaryRegex = Regex("""(?i)(?<![A-Za-z0-9])(?<![A-Za-z0-9]\.)""" + Regex.escape(token) + """(?![A-Za-z0-9]|\.[A-Za-z0-9])""")
+        out = boundaryRegex.replace(out, "<DEVICE_REDACTED>")
     }
     return out
 }
