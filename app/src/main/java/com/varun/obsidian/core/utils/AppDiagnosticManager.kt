@@ -623,6 +623,11 @@ private val SAF_URI_REGEX = Regex("""content://([^/\s"';]+)/[^\s"';]*(?:tree|doc
 private val CONTENT_URI_REGEX = Regex("""content://([^/\s"';]+)/[^\s"';]+""", RegexOption.IGNORE_CASE)
 private val LOCAL_PATH_REGEX = Regex("""(?:file://)?/(?:storage|sdcard|mnt)/[^\s"';]+""")
 private val AUDIO_EXT_REGEX = Regex("""(\.[a-z0-9]{2,5})$""", RegexOption.IGNORE_CASE)
+private val AUTH_HEADER_REGEX = Regex("""(?i)\b(Authorization\s*[:=]\s*)(?:Bearer|Basic|SAPISIDHASH)\s+[^\s,;"']+""")
+private val BEARER_TOKEN_REGEX = Regex("""(?i)\b(Bearer|SAPISIDHASH)\s+[A-Za-z0-9._~+/=\-:]+""")
+private val COOKIE_HEADER_REGEX = Regex("""(?i)\b((?:Set-)?Cookie\s*[:=]\s*)[^\r\n]+""")
+private val SENSITIVE_KV_REGEX = Regex("""(?i)\b((?:SAPISID|__Secure-3PAPISID|__Secure-1PAPISID|sp_dc|access_token|refresh_token|api[_-]?key|token|sig|signature|auth)\s*[=:]\s*)[^\s&;"',}]+""")
+private val EMAIL_REGEX = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
 
 internal fun redactSensitiveMediaUris(text: String): String {
     var out = SAF_URI_REGEX.replace(text) { m ->
@@ -640,6 +645,11 @@ internal fun redactSensitiveMediaUris(text: String): String {
         val ext = AUDIO_EXT_REGEX.find(m.value)?.groupValues?.get(1).orEmpty()
         "<LOCAL_PATH_REDACTED>$ext"
     }
+    out = AUTH_HEADER_REGEX.replace(out) { m -> "${m.groupValues[1]}<REDACTED>" }
+    out = BEARER_TOKEN_REGEX.replace(out) { m -> "${m.groupValues[1]} <REDACTED>" }
+    out = COOKIE_HEADER_REGEX.replace(out) { m -> "${m.groupValues[1]}<REDACTED>" }
+    out = SENSITIVE_KV_REGEX.replace(out) { m -> "${m.groupValues[1]}<REDACTED>" }
+    out = EMAIL_REGEX.replace(out, "<EMAIL_REDACTED>")
     return out
 }
 

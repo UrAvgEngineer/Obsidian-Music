@@ -270,7 +270,7 @@ class UserAccountManager @Inject constructor(
                         avatarUrl = parsed.avatarUrl,
                         cookie = cookie
                     )
-                    ObsidianLog.d("UserAccountManager", "Successfully refreshed account for: ${parsed.name}")
+                    ObsidianLog.d("UserAccountManager", "Successfully refreshed account details")
                     return@withContext true
                 }
                 // HTTP 200 JSON without activeAccountHeaderRenderer means the server treated the session as signed out.

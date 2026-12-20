@@ -29,7 +29,10 @@
     </queries>
     <application
         android:name=".ObsidianApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:appCategory="audio"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
@@ -146,15 +149,13 @@
             tools:node="merge" />
 
         <!-- Home Screen Widgets (Supports 2x2, 4x2, 3x2, 2x4, 2x3, 4x4, 3x4) -->
+        <!-- Custom playback actions are invoked via explicit PendingIntents and are not exposed to external apps. -->
         <receiver
             android:name=".features.widget.ObsidianMiniWidgetProvider"
             android:label="@string/widget_name_mini"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -167,9 +168,6 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -182,9 +180,6 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -197,9 +192,6 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -212,9 +204,6 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PLAY_PAUSE" />
-                <action android:name="com.varun.obsidian.widget.ACTION_NEXT" />
-                <action android:name="com.varun.obsidian.widget.ACTION_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

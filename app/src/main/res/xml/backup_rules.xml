@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude session cookies, auth tokens, preferences, and WebView storage from backups. -->
+    <exclude domain="sharedpref" path="obsidian_user_account.xml" />
+    <exclude domain="sharedpref" path="obsidian_prefs.xml" />
+    <exclude domain="sharedpref" path="obsidian_updater_prefs.xml" />
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="." />
+</full-backup-content>

@@ -588,8 +588,20 @@ object ObsidianPoTokenBridge : PoTokenProvider {
                             session = created
                             wv.settings.javaScriptEnabled = true
                             wv.settings.domStorageEnabled = true
+                            wv.settings.allowFileAccess = false
+                            wv.settings.allowContentAccess = false
+                            wv.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             wv.addJavascriptInterface(created, BRIDGE_NAME)
                             wv.webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    if (request?.isForMainFrame != true) return false
+                                    val uri = request.url ?: return true
+                                    return !(uri.scheme.equals("https", ignoreCase = true) &&
+                                        uri.host?.equals("www.youtube.com", ignoreCase = true) == true)
+                                }
                                 override fun onReceivedError(
                                     view: WebView?,
                                     request: WebResourceRequest?,
