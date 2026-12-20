@@ -1,4 +1,4 @@
-﻿package com.varun.obsidian.core.components
+package com.varun.obsidian.core.components
 
 import android.graphics.BlurMaskFilter
 import androidx.compose.animation.core.Spring
@@ -6,9 +6,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -34,11 +37,28 @@ fun ObsidianSlider(
     thumbColor: Color = Color.White,
     transitionWindow: ClosedFloatingPointRange<Float>? = null,
     isMixing: Boolean = false,
-    mixPulse: MixPulse? = null
+    mixPulse: MixPulse? = null,
+    enabled: Boolean = true,
+    /** When set, reports while dragging, and vertical swipes still scroll the page. */
+    onLiveValueChange: ((Float) -> Unit)? = null,
+    restingThumbRadius: Dp = 0.dp,
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableStateOf(value) }
     val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnLiveValueChange by rememberUpdatedState(onLiveValueChange)
+    val isLive = onLiveValueChange != null
+
+    fun finishDrag() {
+        if (!isDragging) return
+        isDragging = false
+        currentOnValueChange(dragProgress)
+    }
+
+    // Leaving the screen mid-drag must still finish a live change.
+    DisposableEffect(isLive) {
+        onDispose { if (isLive) finishDrag() }
+    }
 
     val currentProgress = if (isDragging) dragProgress else value
 
@@ -53,7 +73,7 @@ fun ObsidianSlider(
     )
 
     val thumbRadius by animateFloatAsState(
-        targetValue = if (isDragging) 9f else 0f,
+        targetValue = if (isDragging) 9f else restingThumbRadius.value,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessLow
@@ -92,13 +112,34 @@ fun ObsidianSlider(
     Canvas(
         modifier = modifier
             .height(48.dp) // Provide extra vertical space so the large blur doesn't get clipped
-            .pointerInput(Unit) {
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
                     val newProgress = (offset.x / size.width).coerceIn(0f, 1f)
                     currentOnValueChange(newProgress)
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(enabled, isLive) {
+                if (!enabled) {
+                    finishDrag()
+                    return@pointerInput
+                }
+                if (isLive) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            dragProgress = (offset.x / size.width).coerceIn(0f, 1f)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            dragProgress = (change.position.x / size.width).coerceIn(0f, 1f)
+                            currentOnLiveValueChange?.invoke(dragProgress)
+                        },
+                        onDragEnd = { finishDrag() },
+                        onDragCancel = { finishDrag() },
+                    )
+                    return@pointerInput
+                }
                 detectDragGestures(
                     onDragStart = { offset ->
                         isDragging = true

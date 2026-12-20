@@ -610,6 +610,14 @@ fun ObsidianApp(
                     com.varun.obsidian.features.equalizer.EqualizerScreen(
                         onNavigateBack = { navController.popBackStack() },
                         dspManager = dspManager,
+                        userPreferencesManager = userPreferencesManager,
+                        onOpenParametricEq = { navController.safeNavigate("parametric_eq") }
+                    )
+                }
+                composable("parametric_eq") {
+                    com.varun.obsidian.features.equalizer.ParametricEqScreen(
+                        onNavigateBack = { navController.popBackStack() },
+                        dspManager = dspManager,
                         userPreferencesManager = userPreferencesManager
                     )
                 }

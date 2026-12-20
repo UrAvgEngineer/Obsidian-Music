@@ -60,7 +60,6 @@ import com.varun.obsidian.core.components.tapHapticClickable
 import com.varun.obsidian.core.data.local.UserPreferencesManager
 import com.varun.obsidian.core.utils.animatedStatusBarsPadding
 import com.varun.obsidian.core.utils.landscapeSafeHorizontalPadding
-import kotlin.math.ln
 import kotlin.math.round
 import kotlin.math.roundToInt
 
@@ -69,6 +68,7 @@ fun EqualizerScreen(
     onNavigateBack: () -> Unit,
     dspManager: JadooDspManager,
     userPreferencesManager: UserPreferencesManager? = null,
+    onOpenParametricEq: () -> Unit = {},
 ) {
     val context = LocalContext.current
 
@@ -117,9 +117,6 @@ fun EqualizerScreen(
     val loudnessEnabled by dspManager.loudnessEnabled.collectAsStateWithLifecycle()
     val loudnessAmount by dspManager.loudnessAmount.collectAsStateWithLifecycle()
     val loudnessReferencePhon by dspManager.loudnessReferencePhon.collectAsStateWithLifecycle()
-
-    val peqEnabled by dspManager.peqEnabled.collectAsStateWithLifecycle()
-    val peqBandStates by dspManager.peqBandStates.collectAsStateWithLifecycle()
 
     val preGainDb by dspManager.preGainDb.collectAsStateWithLifecycle()
     val postGainDb by dspManager.postGainDb.collectAsStateWithLifecycle()
@@ -424,15 +421,6 @@ fun EqualizerScreen(
                                 onReferencePhonChange = { dspManager.setLoudnessReferencePhon(it) }
                             )
 
-                            EqParametricEqCard(
-                                masterEnabled = controlsInteractive,
-                                enabled = peqEnabled,
-                                bands = peqBandStates,
-                                onEnabledChange = { dspManager.setPeqEnabled(it) },
-                                onUpdateBand = { idx, band -> dspManager.setPeqBand(idx, band) },
-                                onResetAll = { dspManager.flattenPeqBands() }
-                            )
-
                             EqCardContainer {
                                 EqToggleHeader(
                                     title = "Precise Gain Staging",
@@ -460,6 +448,12 @@ fun EqualizerScreen(
             }
 
             // Always available even when EQ Master is bypassed
+            ParametricEqSummaryCard(
+                dspManager = dspManager,
+                bitPerfect = bitPerfectMode,
+                onOpen = onOpenParametricEq,
+            )
+
             EqBackupRestoreCard(
                 dspManager = dspManager,
                 onOpenImportDialog = { showImportDialog = true }
@@ -1213,7 +1207,7 @@ private fun EqAdvancedSettingsButton(
                     color = Color.White
                 )
                 Text(
-                    text = "Earbuds profile, Crossfeed, SBC, Hi-Res, Exciter, Loudness & PEQ",
+                    text = "Earbuds profile, Crossfeed, SBC, Hi-Res, Exciter & Loudness",
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = Color(0xFF9E9EA7),
                     maxLines = 1,
@@ -1271,244 +1265,6 @@ private fun EqLoudnessContourCard(
                         value = referencePhon,
                         onValueChange = onReferencePhonChange,
                         valueRange = 60f..LoudnessContour.MAX_PHON,
-                        enabled = masterEnabled && enabled,
-                        colors = sliderColors()
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EqParametricEqCard(
-    masterEnabled: Boolean,
-    enabled: Boolean,
-    bands: List<DigitalFilterEngine.BiquadBandState>,
-    onEnabledChange: (Boolean) -> Unit,
-    onUpdateBand: (Int, DigitalFilterEngine.FilterBand) -> Unit,
-    onResetAll: () -> Unit,
-) {
-    var selectedIndex by remember { mutableIntStateOf(0) }
-    val activeBand = bands.getOrNull(selectedIndex) ?: DigitalFilterEngine.defaultBand(0).let {
-        DigitalFilterEngine.BiquadBandState(0, it.type, it.frequencyHz, it.gainDb, it.q, it.enabled)
-    }
-
-    EqCardContainer {
-        EqToggleHeader(
-            title = "Parametric EQ (16-Band)",
-            subtitle = "Precision biquad filters with selectable Frequency, Q & Type",
-            checked = enabled,
-            switchEnabled = masterEnabled,
-            onCheckedChange = onEnabledChange
-        )
-        AnimatedVisibility(visible = enabled) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Band ${selectedIndex + 1} (${activeBand.frequency.roundToInt()} Hz)",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Reset PEQ",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF9E9EA7),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = masterEnabled && enabled, onClick = onResetAll)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-
-                // 1..16 Band Selector Chips
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    bands.forEach { b ->
-                        val isSel = b.index == selectedIndex
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) Color.White else Color(0xFF22242B))
-                                .clickable(enabled = masterEnabled && enabled) { selectedIndex = b.index }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (b.isEnabled) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isSel) Color(0xFF059669) else Color(0xFF34D399))
-                                )
-                            }
-                            Text(
-                                text = "${b.index + 1}",
-                                fontSize = 12.sp,
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSel) Color.Black else Color.White
-                            )
-                        }
-                    }
-                }
-
-                EqToggleHeader(
-                    title = "Band ${selectedIndex + 1} Active",
-                    subtitle = "Enable this filter stage",
-                    checked = activeBand.isEnabled,
-                    switchEnabled = masterEnabled && enabled,
-                    onCheckedChange = { on ->
-                        onUpdateBand(
-                            selectedIndex,
-                            DigitalFilterEngine.FilterBand(
-                                enabled = on,
-                                type = activeBand.type,
-                                frequencyHz = activeBand.frequency,
-                                gainDb = activeBand.gain,
-                                q = activeBand.q
-                            )
-                        )
-                    }
-                )
-
-                // Filter Type Selector
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    DigitalFilterEngine.FilterType.entries.forEach { fType ->
-                        val isSel = activeBand.type == fType
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isSel) Color.White else Color(0xFF22242B))
-                                .clickable(enabled = masterEnabled && enabled) {
-                                    onUpdateBand(
-                                        selectedIndex,
-                                        DigitalFilterEngine.FilterBand(
-                                            enabled = true,
-                                            type = fType,
-                                            frequencyHz = activeBand.frequency,
-                                            gainDb = activeBand.gain,
-                                            q = activeBand.q
-                                        )
-                                    )
-                                }
-                                .padding(horizontal = 10.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = fType.name,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSel) Color.Black else Color.White
-                            )
-                        }
-                    }
-                }
-
-                // Log Frequency Slider (20Hz - 20kHz)
-                val logMin = remember { ln(20.0) }
-                val logMax = remember { ln(20_000.0) }
-                val freqFrac = ((ln(activeBand.frequency.coerceIn(20f, 20_000f).toDouble()) - logMin) / (logMax - logMin))
-                    .toFloat().coerceIn(0f, 1f)
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Center Frequency", style = MaterialTheme.typography.bodySmall, color = Color(0xFFD1D5DB))
-                        val freqText = if (activeBand.frequency >= 1000f) {
-                            "${"%.2f".format(activeBand.frequency / 1000f)} kHz"
-                        } else {
-                            "${activeBand.frequency.roundToInt()} Hz"
-                        }
-                        Text(freqText, style = MaterialTheme.typography.bodySmall, color = Color.White)
-                    }
-                    Slider(
-                        value = freqFrac,
-                        onValueChange = { f ->
-                            val hz = kotlin.math.exp(logMin + f * (logMax - logMin)).toFloat().coerceIn(20f, 20_000f)
-                            onUpdateBand(
-                                selectedIndex,
-                                DigitalFilterEngine.FilterBand(
-                                    enabled = activeBand.isEnabled,
-                                    type = activeBand.type,
-                                    frequencyHz = hz,
-                                    gainDb = activeBand.gain,
-                                    q = activeBand.q
-                                )
-                            )
-                        },
-                        valueRange = 0f..1f,
-                        enabled = masterEnabled && enabled,
-                        colors = sliderColors()
-                    )
-                }
-
-                if (activeBand.type == DigitalFilterEngine.FilterType.Peak ||
-                    activeBand.type == DigitalFilterEngine.FilterType.LowShelf ||
-                    activeBand.type == DigitalFilterEngine.FilterType.HighShelf
-                ) {
-                    DspDbSliderRow(
-                        label = "Filter Gain",
-                        valueDb = activeBand.gain,
-                        enabled = masterEnabled && enabled,
-                        onValueChange = { g ->
-                            val snapped = round(g * 4f) / 4f
-                            onUpdateBand(
-                                selectedIndex,
-                                DigitalFilterEngine.FilterBand(
-                                    enabled = true,
-                                    type = activeBand.type,
-                                    frequencyHz = activeBand.frequency,
-                                    gainDb = snapped,
-                                    q = activeBand.q
-                                )
-                            )
-                        }
-                    )
-                }
-
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Bandwidth (Q)", style = MaterialTheme.typography.bodySmall, color = Color(0xFFD1D5DB))
-                        Text("${"%.2f".format(activeBand.q)}", style = MaterialTheme.typography.bodySmall, color = Color.White)
-                    }
-                    Slider(
-                        value = activeBand.q,
-                        onValueChange = { q ->
-                            val snapped = (round(q * 20f) / 20f).coerceIn(DigitalFilterEngine.MIN_Q, DigitalFilterEngine.MAX_Q)
-                            onUpdateBand(
-                                selectedIndex,
-                                DigitalFilterEngine.FilterBand(
-                                    enabled = activeBand.isEnabled,
-                                    type = activeBand.type,
-                                    frequencyHz = activeBand.frequency,
-                                    gainDb = activeBand.gain,
-                                    q = snapped
-                                )
-                            )
-                        },
-                        valueRange = DigitalFilterEngine.MIN_Q..DigitalFilterEngine.MAX_Q,
                         enabled = masterEnabled && enabled,
                         colors = sliderColors()
                     )
