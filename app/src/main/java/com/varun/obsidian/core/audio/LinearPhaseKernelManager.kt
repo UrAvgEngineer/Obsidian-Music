@@ -19,10 +19,11 @@ enum class PeqPhaseMode {
  * Manages background linear-phase FIR kernel design, latest-only coalescing,
  * and a small bounded LRU cache shared by both player sinks.
  *
- * - Runs all FIR designs on one dedicated background thread (never the audio thread).
- * - Coalesces rapid updates so queued drags are never designed redundantly.
- * - Pre-prepares 44.1 kHz, 48 kHz, and the active sample rate.
- * - Calculates `achievedMaxErrorDb` once settings settle after dragging.
+ * - Runs all FIR and identity designs on one dedicated background thread (never the audio thread).
+ * - Coalesces rapid updates while still delivering finished intermediate kernels in order.
+ * - Pre-prepares active stream sample rates plus 44.1 kHz and 48 kHz.
+ * - Calculates `achievedMaxErrorDb` once settings settle on the kernel already playing
+ *   (no redesign and no extra crossfade).
  */
 class LinearPhaseKernelManager(
     private val maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
@@ -38,9 +39,10 @@ class LinearPhaseKernelManager(
 
     private data class BuildRequest(
         val snapshot: ParametricEqSnapshot,
-        val currentSampleRateHz: Int,
+        val primaryRates: LinkedHashSet<Int>,
         val quality: LinearPhaseQuality,
         val computeError: Boolean,
+        val isIdentity: Boolean,
         val generation: Long,
     )
 
@@ -50,32 +52,44 @@ class LinearPhaseKernelManager(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, LinearPhaseKernel>?): Boolean =
             size > maxCacheEntries
     }
+    private val errorCache = HashMap<CacheKey, Double>()
     private val identityCache = HashMap<Pair<Int, LinearPhaseQuality>, LinearPhaseKernel>()
+    private val lastDeliveredGenByTarget = HashMap<Pair<Int, LinearPhaseQuality>, Long>()
+    private val requestedRatesForActive = HashSet<Int>()
 
     private var latestRequest: BuildRequest? = null
+    private var inFlightSnapshot: ParametricEqSnapshot? = null
+    private var inFlightQuality: LinearPhaseQuality? = null
+    private var inFlightRates: Set<Int> = emptySet()
     private var workerScheduled: Boolean = false
     private var activeSnapshot: ParametricEqSnapshot = ParametricEqSnapshot.BYPASS
     private var activeQuality: LinearPhaseQuality = LinearPhaseQuality.BALANCED
-    private var activeSampleRateHz: Int = 48_000
+    private var activeIsDrag: Boolean = false
+    private var activeGeneration: Long = 0L
+    private var settleMissedForGen: Long = 0L
     private var lastErrorDb: Double = 0.0
     private var settleFuture: ScheduledFuture<*>? = null
+    private var isShutdown: Boolean = false
 
     private val executor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "obsidian-linear-peq").apply { isDaemon = true }
     }
 
     /** Returns an immutable identity (pure-delay) kernel for [sampleRateHz] and [quality]. */
-    fun identityKernel(sampleRateHz: Int, quality: LinearPhaseQuality): LinearPhaseKernel =
+    fun identityKernel(sampleRateHz: Int, quality: LinearPhaseQuality): LinearPhaseKernel {
         synchronized(lock) {
-            val key = sampleRateHz to quality
-            identityCache[key] ?: LinearPhaseFirDesigner.identity(sampleRateHz, quality).also {
-                identityCache[key] = it
-            }
+            identityCache[sampleRateHz to quality]?.let { return it }
         }
+        val built = LinearPhaseFirDesigner.identity(sampleRateHz, quality)
+        synchronized(lock) {
+            identityCache[sampleRateHz to quality] = built
+        }
+        return built
+    }
 
     /**
-     * Returns the cached kernel matching [snapshot], [sampleRateHz], and [quality],
-     * or `null` if it is not yet built. Never blocks or designs on the calling thread.
+     * Pure cache lookup for [snapshot], [sampleRateHz], and [quality] (including identity kernels).
+     * Returns `null` if not yet built. Never designs or builds FFT tables on the calling thread.
      */
     fun getCachedKernel(
         snapshot: ParametricEqSnapshot,
@@ -83,17 +97,109 @@ class LinearPhaseKernelManager(
         quality: LinearPhaseQuality,
     ): LinearPhaseKernel? {
         if (sampleRateHz <= 0) return null
-        if (!snapshot.enabled || !snapshot.hasActiveBand) {
-            return identityKernel(sampleRateHz, quality)
-        }
         return synchronized(lock) {
-            cache[CacheKey(snapshot, sampleRateHz, quality)]
+            if (!snapshot.enabled || !snapshot.hasActiveBand) {
+                identityCache[sampleRateHz to quality]
+            } else {
+                cache[CacheKey(snapshot, sampleRateHz, quality)]
+            }
         }
     }
 
     /**
-     * Requests kernels for 44.1 kHz, 48 kHz, and [currentSampleRateHz].
-     * Rapid calls overwrite the pending request slot so old drags are skipped.
+     * Requests a missing kernel for a single `(snapshot, sampleRateHz, quality)` from a playback poll.
+     *
+     * Idempotent: repeated calls while the same key is already queued, in flight, or settling
+     * do NOT bump the generation, cancel the settle task, or turn drag builds into full-error builds.
+     */
+    fun requestIfNeeded(
+        snapshot: ParametricEqSnapshot,
+        sampleRateHz: Int,
+        quality: LinearPhaseQuality,
+    ) {
+        if (sampleRateHz <= 0) return
+        val isIdentity = !snapshot.enabled || !snapshot.hasActiveBand
+        var shouldSchedule = false
+        var notifyPreparing = false
+        var errSnapshot = 0.0
+
+        synchronized(lock) {
+            if (isShutdown) return
+            if (isIdentity) {
+                if (identityCache.containsKey(sampleRateHz to quality)) return
+            } else {
+                if (cache.containsKey(CacheKey(snapshot, sampleRateHz, quality))) return
+            }
+
+            // Already queued or actively building for this exact (snapshot, quality, rate).
+            val pending = latestRequest
+            val matchesPending = pending != null &&
+                pending.snapshot == snapshot &&
+                pending.quality == quality &&
+                pending.primaryRates.contains(sampleRateHz)
+            val matchesInFlight = inFlightSnapshot == snapshot &&
+                inFlightQuality == quality &&
+                inFlightRates.contains(sampleRateHz)
+            val matchesActive = activeSnapshot == snapshot &&
+                activeQuality == quality &&
+                requestedRatesForActive.contains(sampleRateHz)
+            if (matchesPending || matchesInFlight || matchesActive) {
+                return
+            }
+
+            if (activeSnapshot == snapshot && activeQuality == quality && !isIdentity) {
+                // Additional stream rate for the exact same active snapshot/quality:
+                // keep existing generation and drag/settle state untouched.
+                requestedRatesForActive.add(sampleRateHz)
+                val mergedRates = LinkedHashSet<Int>().apply {
+                    pending?.takeIf { it.snapshot == snapshot && it.quality == quality }?.let { addAll(it.primaryRates) }
+                    add(sampleRateHz)
+                }
+                latestRequest = BuildRequest(
+                    snapshot = snapshot,
+                    primaryRates = mergedRates,
+                    quality = quality,
+                    computeError = !activeIsDrag,
+                    isIdentity = false,
+                    generation = activeGeneration,
+                )
+            } else {
+                val gen = generation.incrementAndGet()
+                activeSnapshot = snapshot
+                activeQuality = quality
+                activeIsDrag = false
+                activeGeneration = gen
+                requestedRatesForActive.clear()
+                requestedRatesForActive.add(sampleRateHz)
+                settleFuture?.cancel(false)
+                settleFuture = null
+                latestRequest = BuildRequest(
+                    snapshot = snapshot,
+                    primaryRates = LinkedHashSet<Int>(1).apply { add(sampleRateHz) },
+                    quality = quality,
+                    computeError = !isIdentity,
+                    isIdentity = isIdentity,
+                    generation = gen,
+                )
+                notifyPreparing = !isIdentity
+                errSnapshot = lastErrorDb
+            }
+            if (!workerScheduled) {
+                workerScheduled = true
+                shouldSchedule = true
+            }
+        }
+
+        if (notifyPreparing) {
+            onStateChanged(true, errSnapshot)
+        }
+        if (shouldSchedule) {
+            executeWorker()
+        }
+    }
+
+    /**
+     * Requests kernels for [currentSampleRateHz] (plus 44.1 kHz and 48 kHz).
      */
     fun requestKernels(
         snapshot: ParametricEqSnapshot,
@@ -102,60 +208,153 @@ class LinearPhaseKernelManager(
         isDrag: Boolean = false,
     ) {
         val sr = if (currentSampleRateHz > 0) currentSampleRateHz else 48_000
+        requestKernelsForRates(snapshot, listOf(sr), quality, isDrag)
+    }
+
+    /**
+     * Requests kernels for all active [streamSampleRates] plus 44.1 kHz and 48 kHz.
+     * Rapid calls overwrite the pending request slot so old drags are coalesced, while
+     * finished intermediate kernels are still delivered strictly in order.
+     */
+    fun requestKernelsForRates(
+        snapshot: ParametricEqSnapshot,
+        streamSampleRates: Collection<Int>,
+        quality: LinearPhaseQuality,
+        isDrag: Boolean = false,
+    ) {
+        val primaryRates = LinkedHashSet<Int>()
+        for (rate in streamSampleRates) {
+            if (rate > 0) primaryRates.add(rate)
+        }
+        if (primaryRates.isEmpty()) primaryRates.add(48_000)
+
+        val isIdentity = !snapshot.enabled || !snapshot.hasActiveBand
         val gen = generation.incrementAndGet()
 
-        if (!snapshot.enabled || !snapshot.hasActiveBand) {
-            val id = identityKernel(sr, quality)
+        if (isIdentity) {
+            val cachedDeliveries = ArrayList<Pair<Int, LinearPhaseKernel>>()
+            var needsBuild = false
+            var shouldSchedule = false
             synchronized(lock) {
+                if (isShutdown) return
                 activeSnapshot = snapshot
                 activeQuality = quality
-                activeSampleRateHz = sr
-                latestRequest = null
+                activeIsDrag = false
+                activeGeneration = gen
+                requestedRatesForActive.clear()
+                requestedRatesForActive.addAll(primaryRates)
                 settleFuture?.cancel(false)
                 settleFuture = null
                 lastErrorDb = 0.0
+                for (rate in primaryRates) {
+                    val cached = identityCache[rate to quality]
+                    if (cached != null) {
+                        val target = rate to quality
+                        val prev = lastDeliveredGenByTarget[target] ?: 0L
+                        if (gen > prev) {
+                            lastDeliveredGenByTarget[target] = gen
+                            cachedDeliveries.add(rate to cached)
+                        }
+                    } else {
+                        needsBuild = true
+                    }
+                }
+                if (needsBuild) {
+                    latestRequest = BuildRequest(
+                        snapshot = snapshot,
+                        primaryRates = primaryRates,
+                        quality = quality,
+                        computeError = false,
+                        isIdentity = true,
+                        generation = gen,
+                    )
+                    if (!workerScheduled) {
+                        workerScheduled = true
+                        shouldSchedule = true
+                    }
+                } else {
+                    latestRequest = null
+                }
             }
             onStateChanged(false, 0.0)
-            onKernelReady(sr, quality, id)
+            for ((rate, kernel) in cachedDeliveries) {
+                onKernelReady(rate, quality, kernel)
+            }
+            if (shouldSchedule) {
+                executeWorker()
+            }
             return
         }
 
-        val immediateHit: LinearPhaseKernel?
+        val immediateHits = ArrayList<Pair<Int, LinearPhaseKernel>>()
+        var allPrimaryCached = true
         val shouldSchedule: Boolean
+        val stateError: Double
+        val needsSettleForCached: Boolean
+        val settleRate: Int
+
         synchronized(lock) {
+            if (isShutdown) return
             activeSnapshot = snapshot
             activeQuality = quality
-            activeSampleRateHz = sr
-            immediateHit = cache[CacheKey(snapshot, sr, quality)]
+            activeIsDrag = isDrag
+            activeGeneration = gen
+            requestedRatesForActive.clear()
+            requestedRatesForActive.addAll(primaryRates)
+            settleFuture?.cancel(false)
+            settleFuture = null
+
+            for (rate in primaryRates) {
+                val key = CacheKey(snapshot, rate, quality)
+                val hit = cache[key]
+                if (hit != null) {
+                    val target = rate to quality
+                    val prev = lastDeliveredGenByTarget[target] ?: 0L
+                    if (gen > prev) {
+                        lastDeliveredGenByTarget[target] = gen
+                        immediateHits.add(rate to hit)
+                    }
+                } else {
+                    allPrimaryCached = false
+                }
+            }
+
+            settleRate = primaryRates.first()
+            val firstKey = CacheKey(snapshot, settleRate, quality)
+            val cachedErr = errorCache[firstKey]
+            needsSettleForCached = allPrimaryCached && cachedErr == null && !isDrag
+
             latestRequest = BuildRequest(
                 snapshot = snapshot,
-                currentSampleRateHz = sr,
+                primaryRates = primaryRates,
                 quality = quality,
                 computeError = !isDrag,
+                isIdentity = false,
                 generation = gen,
             )
             shouldSchedule = !workerScheduled
             if (shouldSchedule) workerScheduled = true
-            settleFuture?.cancel(false)
-            settleFuture = null
+            stateError = cachedErr ?: lastErrorDb
+            if (cachedErr != null) lastErrorDb = cachedErr
         }
 
-        if (immediateHit != null) {
-            val err = if (immediateHit.achievedMaxErrorDb > 0.0) immediateHit.achievedMaxErrorDb else lastErrorDb
-            onStateChanged(false, err)
-            onKernelReady(sr, quality, immediateHit)
-            if (!isDrag && immediateHit.achievedMaxErrorDb == 0.0) {
-                scheduleSettleError(snapshot, sr, quality, gen)
+        if (immediateHits.isNotEmpty()) {
+            onStateChanged(false, stateError)
+            for ((rate, kernel) in immediateHits) {
+                onKernelReady(rate, quality, kernel)
+            }
+            if (needsSettleForCached) {
+                scheduleSettleError(snapshot, settleRate, quality, gen)
             }
         } else {
-            onStateChanged(true, lastErrorDb)
+            onStateChanged(true, stateError)
         }
 
         if (isDrag) {
-            scheduleSettleError(snapshot, sr, quality, gen)
+            scheduleSettleError(snapshot, settleRate, quality, gen)
         }
         if (shouldSchedule) {
-            executor.execute { drainRequests() }
+            executeWorker()
         }
     }
 
@@ -163,16 +362,32 @@ class LinearPhaseKernelManager(
     fun clearCache() {
         synchronized(lock) {
             cache.clear()
+            errorCache.clear()
         }
+    }
+
+    /** Releases large design FFT twiddle tables when Linear mode is disabled. */
+    fun releaseLargeFftCache() {
+        LinearPhaseFirDesigner.releaseLargeFftCache()
     }
 
     fun shutdown() {
         synchronized(lock) {
+            isShutdown = true
             settleFuture?.cancel(false)
             settleFuture = null
             latestRequest = null
         }
         executor.shutdownNow()
+        LinearPhaseFirDesigner.releaseLargeFftCache()
+    }
+
+    private fun executeWorker() {
+        try {
+            executor.execute { drainRequests() }
+        } catch (_: Throwable) {
+            synchronized(lock) { workerScheduled = false }
+        }
     }
 
     private fun scheduleSettleError(
@@ -184,25 +399,32 @@ class LinearPhaseKernelManager(
         val future = try {
             executor.schedule({
                 if (generation.get() != gen) return@schedule
-                val full = LinearPhaseFirDesigner.design(
-                    snapshot = snapshot,
-                    sampleRateHz = sampleRateHz,
-                    quality = quality,
-                    computeAchievedError = true,
-                )
+                val key = CacheKey(snapshot, sampleRateHz, quality)
+                val kernel = synchronized(lock) {
+                    errorCache[key]?.let { cachedErr ->
+                        lastErrorDb = cachedErr
+                        return@schedule onStateChanged(false, cachedErr)
+                    }
+                    cache[key] ?: run {
+                        settleMissedForGen = gen
+                        return@schedule
+                    }
+                }
+
+                // Compute error on the kernel already playing: NO redesign and NO extra crossfade.
+                val errDb = LinearPhaseFirDesigner.computeAchievedMaxErrorDb(snapshot, kernel)
                 if (generation.get() != gen) return@schedule
                 synchronized(lock) {
-                    cache[CacheKey(snapshot, sampleRateHz, quality)] = full
-                    lastErrorDb = full.achievedMaxErrorDb
+                    errorCache[key] = errDb
+                    lastErrorDb = errDb
                 }
-                onStateChanged(false, full.achievedMaxErrorDb)
-                onKernelReady(sampleRateHz, quality, full)
+                onStateChanged(false, errDb)
             }, settleDelayMs, TimeUnit.MILLISECONDS)
         } catch (_: Throwable) {
             null
         }
         synchronized(lock) {
-            if (generation.get() == gen) {
+            if (generation.get() == gen && !isShutdown) {
                 settleFuture = future
             } else {
                 future?.cancel(false)
@@ -214,49 +436,103 @@ class LinearPhaseKernelManager(
         while (true) {
             val req: BuildRequest = synchronized(lock) {
                 val r = latestRequest
-                if (r == null) {
+                if (r == null || isShutdown) {
                     workerScheduled = false
+                    inFlightSnapshot = null
+                    inFlightQuality = null
+                    inFlightRates = emptySet()
                     return
                 }
                 latestRequest = null
+                inFlightSnapshot = r.snapshot
+                inFlightQuality = r.quality
+                inFlightRates = r.primaryRates.toSet()
                 r
             }
 
-            // Build current rate first so playback resumes as soon as possible,
-            // then pre-prepare 44.1 kHz and 48 kHz.
-            val targetRates = LinkedHashSet<Int>(3).apply {
-                add(req.currentSampleRateHz)
+            // Build all active stream rates first, then pre-prepare 44.1 kHz and 48 kHz.
+            val targetRates = LinkedHashSet<Int>(req.primaryRates.size + 2).apply {
+                addAll(req.primaryRates)
                 add(44_100)
                 add(48_000)
             }
 
+            var primaryCompleted = 0
+            val totalPrimary = req.primaryRates.size
             for (rate in targetRates) {
-                // Abort pre-preparation if a newer drag/setting arrived.
-                if (generation.get() != req.generation) break
-                val key = CacheKey(req.snapshot, rate, req.quality)
-                val existing = synchronized(lock) { cache[key] }
-                val kernel = if (existing != null && (!req.computeError || existing.achievedMaxErrorDb > 0.0)) {
-                    existing
+                val isPrimary = req.primaryRates.contains(rate)
+                // Only abort secondary pre-preparation when a newer request arrives.
+                // Never drop the primary rate so continuous drags still deliver finished intermediate kernels.
+                if (!isPrimary && generation.get() != req.generation) break
+                if (synchronized(lock) { isShutdown }) return
+
+                val built: LinearPhaseKernel
+                var computedError: Double? = null
+
+                if (req.isIdentity) {
+                    built = identityKernel(rate, req.quality)
                 } else {
-                    val built = LinearPhaseFirDesigner.design(
-                        snapshot = req.snapshot,
-                        sampleRateHz = rate,
-                        quality = req.quality,
-                        computeAchievedError = req.computeError && rate == req.currentSampleRateHz,
-                    )
-                    synchronized(lock) {
-                        cache[key] = built
+                    val key = CacheKey(req.snapshot, rate, req.quality)
+                    val existing = synchronized(lock) { cache[key] }
+                    val existingErr = synchronized(lock) { errorCache[key] }
+                    if (existing != null) {
+                        built = existing
+                        if (req.computeError && isPrimary && existingErr == null) {
+                            val err = LinearPhaseFirDesigner.computeAchievedMaxErrorDb(req.snapshot, existing)
+                            synchronized(lock) { errorCache[key] = err }
+                            computedError = err
+                        } else {
+                            computedError = existingErr
+                        }
+                    } else {
+                        val designed = LinearPhaseFirDesigner.design(
+                            snapshot = req.snapshot,
+                            sampleRateHz = rate,
+                            quality = req.quality,
+                            computeAchievedError = req.computeError && isPrimary && primaryCompleted == 0,
+                        )
+                        synchronized(lock) {
+                            cache[key] = designed
+                            if (req.computeError && isPrimary && primaryCompleted == 0) {
+                                errorCache[key] = designed.achievedMaxErrorDb
+                                computedError = designed.achievedMaxErrorDb
+                            }
+                        }
+                        if (!req.computeError && isPrimary && primaryCompleted == 0 &&
+                            synchronized(lock) { settleMissedForGen == req.generation && req.generation == activeGeneration }
+                        ) {
+                            val err = LinearPhaseFirDesigner.computeAchievedMaxErrorDb(req.snapshot, designed)
+                            synchronized(lock) { errorCache[key] = err }
+                            computedError = err
+                        }
+                        built = designed
                     }
-                    built
                 }
 
-                val isCurrent = rate == req.currentSampleRateHz && generation.get() == req.generation
-                if (isCurrent) {
+                if (isPrimary) {
+                    primaryCompleted++
+                    var shouldDeliver = false
+                    var reportedError = 0.0
                     synchronized(lock) {
-                        if (req.computeError) lastErrorDb = kernel.achievedMaxErrorDb
+                        if (computedError != null && req.generation >= activeGeneration) {
+                            lastErrorDb = computedError!!
+                        }
+                        reportedError = if (req.isIdentity) 0.0 else lastErrorDb
+                        val target = rate to req.quality
+                        val prevGen = lastDeliveredGenByTarget[target] ?: 0L
+                        // Deliver finished intermediate kernels strictly in order (never older after newer).
+                        if (req.generation > prevGen) {
+                            lastDeliveredGenByTarget[target] = req.generation
+                            shouldDeliver = true
+                        }
                     }
-                    onStateChanged(false, lastErrorDb)
-                    onKernelReady(rate, req.quality, kernel)
+                    if (shouldDeliver) {
+                        onStateChanged(false, reportedError)
+                        onKernelReady(rate, req.quality, built)
+                    }
+                    if (primaryCompleted >= totalPrimary && generation.get() != req.generation) {
+                        break
+                    }
                 }
             }
         }

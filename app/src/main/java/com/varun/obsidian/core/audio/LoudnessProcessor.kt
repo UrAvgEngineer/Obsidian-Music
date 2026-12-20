@@ -82,6 +82,14 @@ class LoudnessProcessor : FloatAudioProcessor {
         snap = true
     }
 
+    /** Applies a captured boundary track id without overwriting a newer [nextMediaId]. */
+    fun onStreamBoundary(capturedMediaId: String?) {
+        if (capturedMediaId != null) {
+            mediaId = capturedMediaId
+        }
+        snap = true
+    }
+
     override fun configure(sampleRate: Int, channelCount: Int) {
         this.sampleRate = sampleRate
         this.channelCount = channelCount

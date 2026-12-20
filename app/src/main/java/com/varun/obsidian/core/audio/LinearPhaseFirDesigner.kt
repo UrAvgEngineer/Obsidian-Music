@@ -158,15 +158,47 @@ object LinearPhaseFirDesigner {
     private const val MIN_ERROR_FREQ_HZ = 20.0
     private const val MAX_ERROR_FREQ_HZ = 20_000.0
     private const val BASE_PARTITION_SIZE = 1_024
+    private const val MAX_PARTITION_FFT_SIZE = 8_192
+    private const val MAX_LARGE_DESIGN_FFTS = 2
 
-    // Thread-safe bounded cache of immutable FFT twiddle/bit-reversal tables.
-    private val fftCache = java.util.concurrent.ConcurrentHashMap<Int, Radix2Fft>()
+    // Keep small partition FFTs (<= 8192) resident; bound large design FFTs (> 8192) to at most 2.
+    private val smallFftCache = java.util.concurrent.ConcurrentHashMap<Int, Radix2Fft>()
+    private val largeFftLock = Any()
+    private val largeFftCache = object : LinkedHashMap<Int, Radix2Fft>(MAX_LARGE_DESIGN_FFTS + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Radix2Fft>?): Boolean =
+            size > MAX_LARGE_DESIGN_FFTS
+    }
 
     internal fun getFft(size: Int): Radix2Fft {
-        fftCache[size]?.let { return it }
-        if (fftCache.size >= 16) fftCache.clear()
-        return fftCache.computeIfAbsent(size) { Radix2Fft(it) }
+        if (size <= MAX_PARTITION_FFT_SIZE) {
+            return smallFftCache.computeIfAbsent(size) { Radix2Fft(it) }
+        }
+        synchronized(largeFftLock) {
+            largeFftCache[size]?.let { return it }
+            val created = Radix2Fft(size)
+            largeFftCache[size] = created
+            return created
+        }
     }
+
+    /** Returns a cached FFT table without creating one on the calling thread. */
+    internal fun getCachedFftOrNull(size: Int): Radix2Fft? =
+        if (size <= MAX_PARTITION_FFT_SIZE) {
+            smallFftCache[size]
+        } else {
+            synchronized(largeFftLock) { largeFftCache[size] }
+        }
+
+    /** Releases large design FFT twiddle tables while retaining small partition FFTs. */
+    fun releaseLargeFftCache() {
+        synchronized(largeFftLock) {
+            largeFftCache.clear()
+        }
+    }
+
+    internal fun smallFftCacheSize(): Int = smallFftCache.size
+
+    internal fun largeFftCacheSize(): Int = synchronized(largeFftLock) { largeFftCache.size }
 
     /** Sample-rate multiplier keeping FIR time span roughly constant across 44.1-192 kHz. */
     fun sampleRateMultiplier(sampleRateHz: Int): Int = when {
@@ -447,6 +479,91 @@ object LinearPhaseFirDesigner {
             partitionRe = partRe,
             partitionIm = partIm,
         )
+    }
+
+    /**
+     * Computes `achievedMaxErrorDb` for an already-built [kernel] against [snapshot]
+     * without redesigning the FIR kernel or rebuilding partition spectra.
+     */
+    fun computeAchievedMaxErrorDb(
+        snapshot: ParametricEqSnapshot,
+        kernel: LinearPhaseKernel,
+    ): Double {
+        if (!snapshot.enabled || !snapshot.hasActiveBand || kernel.isIdentity) return 0.0
+        val sr = DigitalFilterEngine.sanitizeSampleRate(kernel.sampleRateHz.toDouble())
+        val nyquistClamp = sr * 0.475
+        val b0 = DoubleArray(DigitalFilterEngine.MAX_BANDS)
+        val b1 = DoubleArray(DigitalFilterEngine.MAX_BANDS)
+        val b2 = DoubleArray(DigitalFilterEngine.MAX_BANDS)
+        val a1 = DoubleArray(DigitalFilterEngine.MAX_BANDS)
+        val a2 = DoubleArray(DigitalFilterEngine.MAX_BANDS)
+        val centerFreqs = DoubleArray(DigitalFilterEngine.MAX_BANDS)
+        var activeCount = 0
+        var hasMagnitudeEffect = false
+        val maxBands = minOf(snapshot.bands.size, DigitalFilterEngine.MAX_BANDS)
+        for (i in 0 until maxBands) {
+            val band = snapshot.bands[i]
+            if (!band.enabled) continue
+            if (band.type != DigitalFilterEngine.FilterType.AllPass) hasMagnitudeEffect = true
+            DigitalFilterEngine.computeCoefficientsInto(
+                type = band.type,
+                rawFrequencyHz = band.frequencyHz,
+                rawGainDb = band.gainDb,
+                rawQ = band.q,
+                rawSampleRateHz = sr,
+                outB0 = b0,
+                outB1 = b1,
+                outB2 = b2,
+                outA1 = a1,
+                outA2 = a2,
+                index = activeCount,
+            )
+            centerFreqs[activeCount] = (band.frequencyHz.takeIf(Float::isFinite)?.toDouble() ?: 1_000.0)
+                .coerceIn(
+                    DigitalFilterEngine.MIN_FREQUENCY_HZ.toDouble(),
+                    DigitalFilterEngine.MAX_FREQUENCY_HZ.toDouble(),
+                )
+                .coerceAtMost(nyquistClamp)
+            activeCount++
+        }
+        if (activeCount == 0 || !hasMagnitudeEffect) return 0.0
+
+        val invHeadroom = if (kernel.headroomGain > 0.0) 1.0 / kernel.headroomGain else 1.0
+        val taps = kernel.tapsInternal
+        val errLo = MIN_ERROR_FREQ_HZ.coerceAtMost(sr * 0.499)
+        val errHi = MAX_ERROR_FREQ_HZ.coerceAtMost(sr * 0.499)
+        val logLo = ln(errLo)
+        val logHi = ln(errHi)
+        var maxErr = 0.0
+
+        fun evaluateAt(freqHz: Double) {
+            val safeF = freqHz.coerceIn(1.0, sr * 0.499)
+            val w = 2.0 * PI * safeF / sr
+            val cW = cos(w)
+            val sW = sin(w)
+            val c2W = 2.0 * cW * cW - 1.0
+            val s2W = 2.0 * sW * cW
+            val targetDb = 10.0 * log10(
+                DigitalFilterEngine.evaluateCombinedMagnitudeSquared(
+                    b0, b1, b2, a1, a2, activeCount, cW, sW, c2W, s2W,
+                )
+            )
+            if (!targetDb.isFinite() || targetDb < ERROR_FLOOR_DB) return
+            val kernelMag = evaluateSymmetricFirMagnitude(taps, freqHz, sr) * invHeadroom
+            val kernelDb = 20.0 * log10(kernelMag.coerceAtLeast(1e-12))
+            val err = abs(kernelDb - targetDb)
+            if (err.isFinite() && err > maxErr) maxErr = err
+        }
+
+        for (s in 0 until ERROR_GRID_POINTS) {
+            val t = s.toDouble() / (ERROR_GRID_POINTS - 1)
+            evaluateAt(exp(logLo + (logHi - logLo) * t))
+        }
+        for (i in 0 until activeCount) {
+            val fc = centerFreqs[i]
+            if (fc in errLo..errHi) evaluateAt(fc)
+        }
+        return maxErr
     }
 
     /**

@@ -174,7 +174,7 @@ class LinearPhasePlaybackTest {
                     enableFloatOutput = true,
                     preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
                     phaseModeProvider = { PeqPhaseMode.LINEAR },
-                    linearKernelProvider = { kernel },
+                    linearKernelProvider = { _, _ -> kernel },
                 )
                 sink.configure(floatFormat(sr, 1), 0, null)
 
@@ -222,7 +222,7 @@ class LinearPhasePlaybackTest {
                 enableFloatOutput = true,
                 preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
                 phaseModeProvider = { PeqPhaseMode.LINEAR },
-                linearKernelProvider = { kernel },
+                linearKernelProvider = { _, _ -> kernel },
             )
             sink.configure(floatFormat(sr, 1), 0, null)
             val input = FloatArray(totalFrames) { i -> (0.25 * sin(2.0 * PI * 1_000.0 * i / sr)).toFloat() }
@@ -234,7 +234,7 @@ class LinearPhasePlaybackTest {
     }
 
     @Test
-    fun tailDrainHandlesBackpressureAndCallsDelegateEosExactlyOnce() {
+    fun tailDrainHandlesBackpressureDrainsTailOnceAndForwardsAllEosCalls() {
         val sr = 48_000
         val quality = LinearPhaseQuality.EFFICIENT
         val kernel = LinearPhaseFirDesigner.identity(sr, quality)
@@ -246,7 +246,8 @@ class LinearPhasePlaybackTest {
             enableFloatOutput = true,
             preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
             phaseModeProvider = { PeqPhaseMode.LINEAR },
-            linearKernelProvider = { kernel },
+            linearQualityProvider = { quality },
+            linearKernelProvider = { _, _ -> kernel },
         )
         sink.configure(floatFormat(sr, 1), 0, null)
 
@@ -259,15 +260,15 @@ class LinearPhasePlaybackTest {
         assertTrue(sink.hasPendingData())
         assertEquals(0, delegate.eosCalls)
 
-        // Repeated calls finish draining exactly once.
+        // Repeated calls finish draining our tail once and reach ended.
         drainEos(sink)
         assertEquals(1, delegate.eosCalls)
         assertEquals(totalFrames, delegate.allSamplesForRate(sr).size)
 
-        // Calling playToEndOfStream() again must not re-drain or call delegate EOS again.
+        // Subsequent playToEndOfStream() calls MUST forward to delegate (without re-draining our tail).
         sink.playToEndOfStream()
         sink.playToEndOfStream()
-        assertEquals(1, delegate.eosCalls)
+        assertEquals(3, delegate.eosCalls)
         assertEquals(totalFrames, delegate.allSamplesForRate(sr).size)
     }
 
@@ -292,7 +293,7 @@ class LinearPhasePlaybackTest {
                 enableFloatOutput = true,
                 preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
                 phaseModeProvider = { PeqPhaseMode.LINEAR },
-                linearKernelProvider = { kernel },
+                linearKernelProvider = { _, _ -> kernel },
             )
             val fmt = floatFormat(sr, 1)
             sink.configure(fmt, 0, null)
@@ -333,7 +334,7 @@ class LinearPhasePlaybackTest {
             enableFloatOutput = true,
             preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
             phaseModeProvider = { PeqPhaseMode.LINEAR },
-            linearKernelProvider = { sr -> if (sr == 44_100) k44 else k48 },
+            linearKernelProvider = { sr, _ -> if (sr == 44_100) k44 else k48 },
         )
 
         val frames44 = 6_000
@@ -374,7 +375,7 @@ class LinearPhasePlaybackTest {
             enableFloatOutput = true,
             preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
             phaseModeProvider = { PeqPhaseMode.LINEAR },
-            linearKernelProvider = { kernel },
+            linearKernelProvider = { _, _ -> kernel },
         )
         sink.configure(floatFormat(sr, 1), 0, null)
         feedFloatBuffer(sink, FloatArray(1_000) { 0.8f }, 0L) // still inside trimming window
@@ -408,7 +409,7 @@ class LinearPhasePlaybackTest {
             enableFloatOutput = true,
             preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
             phaseModeProvider = { PeqPhaseMode.LINEAR },
-            linearKernelProvider = { kernel },
+            linearKernelProvider = { _, _ -> kernel },
         )
         val fmt = floatFormat(sr, 1)
         sink.configure(fmt, 0, null)
@@ -451,7 +452,7 @@ class LinearPhasePlaybackTest {
             enableFloatOutput = true,
             preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
             phaseModeProvider = { PeqPhaseMode.LINEAR },
-            linearKernelProvider = { null }, // kernel never ready
+            linearKernelProvider = { _, _ -> null }, // kernel never ready
             monotonicClockNs = { fakeNowNs },
         )
         sink.configure(floatFormat(sr, 1), 0, null)
@@ -487,7 +488,7 @@ class LinearPhasePlaybackTest {
             enableFloatOutput = true,
             preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
             phaseModeProvider = { PeqPhaseMode.LINEAR },
-            linearKernelProvider = { kernel },
+            linearKernelProvider = { _, _ -> kernel },
         )
         sink.configure(floatFormat(sr, 1), 0, null)
 
@@ -531,7 +532,7 @@ class LinearPhasePlaybackTest {
             preferredOutputEncodingProvider = { PcmEncoding.PCM_FLOAT },
             isBitPerfectEnabled = { bitPerfect },
             phaseModeProvider = { PeqPhaseMode.LINEAR },
-            linearKernelProvider = { kernel },
+            linearKernelProvider = { _, _ -> kernel },
         )
         sink.configure(floatFormat(sr, 1), 0, null)
 

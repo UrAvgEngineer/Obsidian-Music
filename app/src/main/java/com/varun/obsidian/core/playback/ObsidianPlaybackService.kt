@@ -1320,6 +1320,7 @@ class ObsidianPlaybackService : MediaSessionService() {
                     linearEq = linearEqProcessor,
                     transition = transitionProcessor,
                 )
+                val sinkSlot = if (processor === spatialAudioProcessorA) "A" else "B"
                 val sink = PrecisionAudioSink(
                     delegate = defaultSink,
                     dspChain = dspChain,
@@ -1335,7 +1336,11 @@ class ObsidianPlaybackService : MediaSessionService() {
                         )
                     },
                     phaseModeProvider = { jadooDspManager.peqPhaseMode.value },
-                    linearKernelProvider = { sampleRateHz -> jadooDspManager.getLinearKernelFor(sampleRateHz) },
+                    linearQualityProvider = { jadooDspManager.peqLinearQuality.value },
+                    linearKernelProvider = { sampleRateHz, quality ->
+                        jadooDspManager.registerLinearStreamRate(sinkSlot, sampleRateHz)
+                        jadooDspManager.getLinearKernelFor(sampleRateHz, quality)
+                    },
                 )
                 if (processor === spatialAudioProcessorA) {
                     precisionAudioSinkA = sink
@@ -1787,9 +1792,9 @@ class ObsidianPlaybackService : MediaSessionService() {
             precisionAudioSinkA?.dspChain?.parametricEq?.updateSettings(snapshot)
             precisionAudioSinkB?.dspChain?.parametricEq?.updateSettings(snapshot)
         }
-        jadooDspManager.setLinearKernelListener { _, _, kernel ->
-            precisionAudioSinkA?.dspChain?.linearEq?.updateKernel(kernel)
-            precisionAudioSinkB?.dspChain?.linearEq?.updateKernel(kernel)
+        jadooDspManager.setLinearKernelListener { sr, quality, kernel ->
+            precisionAudioSinkA?.onLinearKernelReady(sr, quality, kernel)
+            precisionAudioSinkB?.onLinearKernelReady(sr, quality, kernel)
         }
 
         // ── Renderers factories (with SpatialAudioProcessor & OutputPrecision) ──

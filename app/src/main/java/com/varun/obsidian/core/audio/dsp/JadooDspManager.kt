@@ -254,6 +254,8 @@ class JadooDspManager @Inject constructor(
     @Volatile
     private var linearKernelListener: ((sampleRateHz: Int, quality: LinearPhaseQuality, kernel: LinearPhaseKernel) -> Unit)? = null
 
+    private val activeLinearStreamRates = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     val linearKernelManager = LinearPhaseKernelManager(
         onStateChanged = { preparing, errorDb ->
             _peqPreparing.value = preparing
@@ -284,19 +286,44 @@ class JadooDspManager @Inject constructor(
         linearKernelListener = listener
     }
 
-    fun getLinearKernelFor(sampleRateHz: Int): LinearPhaseKernel? {
-        if (bitPerfectBypass || _peqPhaseMode.value != PeqPhaseMode.LINEAR) return null
+    fun registerLinearStreamRate(slot: String, sampleRateHz: Int) {
+        if (sampleRateHz > 0) {
+            activeLinearStreamRates[slot] = sampleRateHz
+        } else {
+            activeLinearStreamRates.remove(slot)
+        }
+    }
+
+    private fun currentLinearTargetRates(): List<Int> {
+        val rates = LinkedHashSet<Int>()
+        for (rate in activeLinearStreamRates.values) {
+            if (rate > 0) rates.add(rate)
+        }
+        if (rates.isEmpty()) {
+            val routeRate = _routeContext.value.sampleRateHz.toInt()
+            rates.add(if (routeRate > 0) routeRate else 48_000)
+        }
+        return rates.toList()
+    }
+
+    fun getLinearKernelFor(
+        sampleRateHz: Int,
+        quality: LinearPhaseQuality = _peqLinearQuality.value,
+    ): LinearPhaseKernel? {
+        if (bitPerfectBypass) return null
         val snapshot = _currentPeqSnapshot
-        val quality = _peqLinearQuality.value
         val cached = linearKernelManager.getCachedKernel(snapshot, sampleRateHz, quality)
         if (cached != null) return cached
-        linearKernelManager.requestKernels(snapshot, sampleRateHz, quality, isDrag = false)
+        linearKernelManager.requestIfNeeded(snapshot, sampleRateHz, quality)
         return null
     }
 
     fun setBitPerfectBypass(bypassed: Boolean) {
         if (bitPerfectBypass == bypassed) return
         bitPerfectBypass = bypassed
+        if (bypassed) {
+            linearKernelManager.releaseLargeFftCache()
+        }
         publishPeqSnapshot(isDrag = false)
     }
 
@@ -305,13 +332,14 @@ class JadooDspManager @Inject constructor(
         _peqPhaseMode.value = mode
         prefs.edit().putString("peq_phase_mode", mode.name).apply()
         if (mode == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
-            linearKernelManager.requestKernels(
+            linearKernelManager.requestKernelsForRates(
                 snapshot = _currentPeqSnapshot,
-                currentSampleRateHz = _routeContext.value.sampleRateHz.toInt(),
+                streamSampleRates = currentLinearTargetRates(),
                 quality = _peqLinearQuality.value,
                 isDrag = false,
             )
         } else {
+            linearKernelManager.releaseLargeFftCache()
             _peqPreparing.value = false
             _peqAchievedMaxErrorDb.value = 0.0
         }
@@ -322,9 +350,9 @@ class JadooDspManager @Inject constructor(
         _peqLinearQuality.value = quality
         prefs.edit().putString("peq_linear_quality", quality.name).apply()
         if (_peqPhaseMode.value == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
-            linearKernelManager.requestKernels(
+            linearKernelManager.requestKernelsForRates(
                 snapshot = _currentPeqSnapshot,
-                currentSampleRateHz = _routeContext.value.sampleRateHz.toInt(),
+                streamSampleRates = currentLinearTargetRates(),
                 quality = quality,
                 isDrag = false,
             )
@@ -348,9 +376,9 @@ class JadooDspManager @Inject constructor(
         _peqSnapshot.value = snapshot
         peqSnapshotListener?.invoke(snapshot)
         if (_peqPhaseMode.value == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
-            linearKernelManager.requestKernels(
+            linearKernelManager.requestKernelsForRates(
                 snapshot = snapshot,
-                currentSampleRateHz = _routeContext.value.sampleRateHz.toInt(),
+                streamSampleRates = currentLinearTargetRates(),
                 quality = _peqLinearQuality.value,
                 isDrag = isDrag,
             )
@@ -406,9 +434,9 @@ class JadooDspManager @Inject constructor(
         if (sampleRateChanged) {
             digitalFilterEngine.initialize(context.sampleRateHz)
             if (_peqPhaseMode.value == PeqPhaseMode.LINEAR && !bitPerfectBypass) {
-                linearKernelManager.requestKernels(
+                linearKernelManager.requestKernelsForRates(
                     snapshot = _currentPeqSnapshot,
-                    currentSampleRateHz = context.sampleRateHz.toInt(),
+                    streamSampleRates = currentLinearTargetRates(),
                     quality = _peqLinearQuality.value,
                     isDrag = false,
                 )
@@ -1112,6 +1140,7 @@ class JadooDspManager @Inject constructor(
         _peqEnabled.value = false
         _peqPhaseMode.value = PeqPhaseMode.MINIMUM
         _peqLinearQuality.value = LinearPhaseQuality.BALANCED
+        linearKernelManager.releaseLargeFftCache()
         _peqPreparing.value = false
         _peqAchievedMaxErrorDb.value = 0.0
         digitalFilterEngine.enabled = false

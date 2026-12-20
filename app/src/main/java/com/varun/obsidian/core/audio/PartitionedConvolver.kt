@@ -23,8 +23,12 @@ import kotlin.math.roundToInt
  *   (4 / 8 / 16) constant across sample rates.
  */
 class PartitionedConvolver(
-    private val quality: LinearPhaseQuality = LinearPhaseQuality.BALANCED,
+    quality: LinearPhaseQuality = LinearPhaseQuality.BALANCED,
 ) : FloatAudioProcessor {
+
+    @Volatile
+    var quality: LinearPhaseQuality = quality
+        private set
 
     @Volatile
     private var publishedKernel: LinearPhaseKernel? = null
@@ -105,19 +109,25 @@ class PartitionedConvolver(
     }
 
     override fun configure(sampleRate: Int, channelCount: Int) {
+        configure(sampleRate, channelCount, quality)
+    }
+
+    /** Configures the convolver for [sampleRate], [channelCount], and latched [targetQuality]. */
+    fun configure(sampleRate: Int, channelCount: Int, targetQuality: LinearPhaseQuality) {
         if (sampleRate <= 0 || channelCount !in 1..MAX_CHANNELS) {
             reset()
             return
         }
-        if (this.sampleRate == sampleRate && this.channelCount == channelCount) {
+        if (this.sampleRate == sampleRate && this.channelCount == channelCount && this.quality == targetQuality) {
             return
         }
+        this.quality = targetQuality
         this.sampleRate = sampleRate
         this.channelCount = channelCount
         this.partitionSize = LinearPhaseFirDesigner.partitionSizeFor(sampleRate)
         this.fftSize = partitionSize * 2
         this.halfBins = partitionSize + 1
-        this.kernelLength = LinearPhaseFirDesigner.kernelLengthFor(sampleRate, quality)
+        this.kernelLength = LinearPhaseFirDesigner.kernelLengthFor(sampleRate, targetQuality)
         this.partitionCount = (kernelLength + partitionSize - 1) / partitionSize
         this.fadeFrames = ((sampleRate.toDouble() * CROSSFADE_MS) / 1000.0)
             .roundToInt()
@@ -159,11 +169,8 @@ class PartitionedConvolver(
         snapRequested = false
 
         val initial = publishedKernel
-        activeKernel = if (initial != null && isCompatible(initial)) {
-            initial
-        } else {
-            LinearPhaseFirDesigner.identity(sampleRate, quality)
-        }
+        // Never design an identity kernel or run large FFT builds synchronously on configure().
+        activeKernel = if (initial != null && isCompatible(initial)) initial else null
     }
 
     override fun process(block: AudioBlock) {
@@ -287,8 +294,13 @@ class PartitionedConvolver(
 
     private fun maybeStartFadeAtPartitionBoundary() {
         if (fading) return
-        val next = publishedKernel
-        if (next != null && next !== activeKernel && isCompatible(next)) {
+        val next = publishedKernel ?: return
+        if (!isCompatible(next)) return
+        if (activeKernel == null) {
+            activeKernel = next
+            return
+        }
+        if (next !== activeKernel) {
             targetKernel = next
             fading = true
             fadePos = 0
@@ -388,6 +400,7 @@ class PartitionedConvolver(
 
     private fun isCompatible(kernel: LinearPhaseKernel): Boolean =
         kernel.sampleRateHz == sampleRate &&
+            kernel.quality == quality &&
             kernel.partitionSize == partitionSize &&
             kernel.partitionCount == partitionCount &&
             kernel.length == kernelLength

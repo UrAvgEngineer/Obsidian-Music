@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioSink
@@ -54,7 +55,8 @@ class PrecisionAudioSink(
     private val isBitPerfectEnabled: () -> Boolean = { false },
     private val onTargetConfigured: ((Format, PcmEncoding) -> Unit)? = null,
     private val phaseModeProvider: () -> PeqPhaseMode = { PeqPhaseMode.MINIMUM },
-    private val linearKernelProvider: ((sampleRateHz: Int) -> LinearPhaseKernel?)? = null,
+    private val linearQualityProvider: () -> LinearPhaseQuality = { dspChain.linearEq.quality },
+    private val linearKernelProvider: ((sampleRateHz: Int, quality: LinearPhaseQuality) -> LinearPhaseKernel?)? = null,
     private val monotonicClockNs: () -> Long = { System.nanoTime() },
     private val onProcessDurationNs: ((Long) -> Unit)? = null,
 ) : ForwardingAudioSink(delegate) {
@@ -235,6 +237,67 @@ class PrecisionAudioSink(
         }
     }
 
+    private class FormatBoundaryQueue(initialCapacity: Int = 16) {
+        private var frames = LongArray(initialCapacity)
+        private var formats = arrayOfNulls<Format>(initialCapacity)
+        private var bufferSizes = IntArray(initialCapacity)
+        private var outputChannels = arrayOfNulls<IntArray>(initialCapacity)
+        private var head = 0
+        private var tail = 0
+        private var size = 0
+
+        fun clear() {
+            formats.fill(null)
+            outputChannels.fill(null)
+            head = 0
+            tail = 0
+            size = 0
+        }
+
+        fun isEmpty(): Boolean = size == 0
+
+        fun push(frameIndex: Long, format: Format, specifiedBufferSize: Int, channels: IntArray?) {
+            if (size == frames.size) {
+                val newCap = frames.size * 2
+                val nf = LongArray(newCap)
+                val nfmt = arrayOfNulls<Format>(newCap)
+                val nbs = IntArray(newCap)
+                val noc = arrayOfNulls<IntArray>(newCap)
+                for (i in 0 until size) {
+                    val idx = (head + i) % frames.size
+                    nf[i] = frames[idx]
+                    nfmt[i] = formats[idx]
+                    nbs[i] = bufferSizes[idx]
+                    noc[i] = outputChannels[idx]
+                }
+                frames = nf
+                formats = nfmt
+                bufferSizes = nbs
+                outputChannels = noc
+                head = 0
+                tail = size
+            }
+            frames[tail] = frameIndex
+            formats[tail] = format
+            bufferSizes[tail] = specifiedBufferSize
+            outputChannels[tail] = channels?.copyOf()
+            tail = (tail + 1) % frames.size
+            size++
+        }
+
+        fun peekFrame(): Long = frames[head]
+        fun peekFormat(): Format = formats[head]!!
+        fun peekBufferSize(): Int = bufferSizes[head]
+        fun peekOutputChannels(): IntArray? = outputChannels[head]
+
+        fun pop() {
+            formats[head] = null
+            outputChannels[head] = null
+            head = (head + 1) % frames.size
+            size--
+        }
+    }
+
     private var emitBlock: AudioBlock = AudioBlock(
         channelCount = AudioBlock.DEFAULT_CHANNELS,
         capacityFrames = DEFAULT_CAPACITY_FRAMES,
@@ -247,34 +310,55 @@ class PrecisionAudioSink(
     private var emitCount: Int = 0
     private val timeline = FrameTimeline()
     private val boundaryQueue = BoundaryQueue()
+    private val formatBoundaryQueue = FormatBoundaryQueue()
     private var inputFrameCursor: Long = 0L
     private var outputFrameCursor: Long = 0L
     private var trimRemaining: Int = 0
     private var linearStreamStarted: Boolean = false
+    private var linearWaitingForKernel: Boolean = false
     private var linearWaitStartNs: Long = 0L
     private var usingMinimumFallback: Boolean = false
+    private var latchedPhaseMode: PeqPhaseMode = PeqPhaseMode.MINIMUM
+    private var latchedLinearQuality: LinearPhaseQuality = LinearPhaseQuality.BALANCED
     private var tailFramesRemaining: Int = 0
     private var tailDrainStarted: Boolean = false
     private var tailDrainComplete: Boolean = false
-    private var delegateEosCalled: Boolean = false
     private var pendingReconfigure: PendingReconfigure? = null
 
     private fun isLinearConfigured(): Boolean =
         !isBitPerfectEnabled() &&
-            phaseModeProvider() == PeqPhaseMode.LINEAR &&
+            latchedPhaseMode == PeqPhaseMode.LINEAR &&
             linearKernelProvider != null &&
             !usingMinimumFallback
 
     private fun isLinearHoldingAudio(): Boolean =
         linearStreamStarted &&
-            (emitCount > 0 || tailFramesRemaining > 0 || pendingReconfigure != null || trimRemaining > 0 || outputFrameCursor < inputFrameCursor)
+            (emitCount > 0 || tailFramesRemaining > 0 || pendingReconfigure != null ||
+                trimRemaining > 0 || !formatBoundaryQueue.isEmpty() || outputFrameCursor < inputFrameCursor)
+
+    /**
+     * Delivers a newly prepared linear-phase kernel from the background worker.
+     * Applies only when this sink is actively playing Linear at the exact matching rate and latched quality.
+     */
+    fun onLinearKernelReady(sampleRateHz: Int, quality: LinearPhaseQuality, kernel: LinearPhaseKernel) {
+        if (linearStreamStarted &&
+            !usingMinimumFallback &&
+            latchedPhaseMode == PeqPhaseMode.LINEAR &&
+            configuredSampleRate == sampleRateHz &&
+            latchedLinearQuality == quality
+        ) {
+            dspChain.linearEq.updateKernel(kernel)
+        }
+    }
 
     override fun configure(
         inputFormat: Format,
         specifiedBufferSize: Int,
         outputChannels: IntArray?,
     ) {
-        // D5: Same-format configure() in active linear mode keeps history, delay, and timeline intact.
+        // D5 + Dispatch 10 #6: Same-format configure() in active linear mode keeps EQ history, delay,
+        // and timeline intact, but queues the Format so delegate.configure() fires at the exact output
+        // boundary (preserving encoderDelay/encoderPadding) after all old frames are accepted.
         val prevFormat = activeFormat
         val isSameLinearFormat = isPrecisionActive &&
             linearStreamStarted &&
@@ -288,8 +372,7 @@ class PrecisionAudioSink(
             prevFormat.sampleMimeType == inputFormat.sampleMimeType &&
             shouldActivatePrecision(inputFormat)
         if (isSameLinearFormat) {
-            dspChain.flushForReconfigure()
-            dspChain.configure(inputFormat.sampleRate, inputFormat.channelCount)
+            formatBoundaryQueue.push(inputFrameCursor, inputFormat, specifiedBufferSize, outputChannels)
             return
         }
 
@@ -304,14 +387,24 @@ class PrecisionAudioSink(
             return
         }
 
-        applyConfigureNow(inputFormat, specifiedBufferSize, outputChannels)
+        applyConfigureNow(inputFormat, specifiedBufferSize, outputChannels, flushPendingBoundaries = false)
     }
 
     private fun applyConfigureNow(
         inputFormat: Format,
         specifiedBufferSize: Int,
         outputChannels: IntArray?,
+        flushPendingBoundaries: Boolean,
     ) {
+        if (flushPendingBoundaries) {
+            // Dispatch 10 #5: Fire any loudness boundaries queued at the end of the old stream
+            // exactly once after the last old frame and before the first new frame.
+            while (!boundaryQueue.isEmpty()) {
+                val boundaryMediaId = boundaryQueue.peekMediaId()
+                boundaryQueue.pop()
+                dspChain.onStreamBoundary(boundaryMediaId)
+            }
+        }
         activeFormat = inputFormat
         processedEndUs = C.TIME_UNSET
         pendingPresentationTimeUs = C.TIME_UNSET
@@ -321,6 +414,9 @@ class PrecisionAudioSink(
         framesEmittedForInput = 0L
         streaming = false
         clearLinearTimingState()
+        // Dispatch 10 #4: Latch phase mode and quality once per stream at reconfigure time.
+        latchedPhaseMode = phaseModeProvider()
+        latchedLinearQuality = linearQualityProvider()
         outputByteBuffer.clear()
         outputByteBuffer.flip()
         audioBlock.clear()
@@ -334,8 +430,13 @@ class PrecisionAudioSink(
                 val sampleRate = inputFormat.sampleRate
                 val channelCount = inputFormat.channelCount
 
-                // 1. Configure the Float32 DSP chain
-                dspChain.configure(sampleRate, channelCount)
+                // 1. Configure the Float32 DSP chain (skip linear FFT setup when in Minimum mode).
+                if (latchedPhaseMode == PeqPhaseMode.LINEAR) {
+                    dspChain.configureWithoutLinear(sampleRate, channelCount)
+                    dspChain.linearEq.configure(sampleRate, channelCount, latchedLinearQuality)
+                } else {
+                    dspChain.configureWithoutLinear(sampleRate, channelCount)
+                }
 
                 // 2. Ensure internal buffers are sized for max frames and channel count
                 ensureBuffers(channelCount)
@@ -439,19 +540,28 @@ class PrecisionAudioSink(
             return false
         }
 
-        // 1b. Drain any pending post-convolver slice or old-format tail / reconfigure.
-        if (emitCount > 0 && !drainEmitBlock(outEncoding)) {
+        // 1b. Drain any pending post-convolver slice, due format boundaries, or old-format tail / reconfigure.
+        if (!applyDueFormatBoundaries(outEncoding, inEos = false)) return false
+        if (emitCount > 0 && !drainEmitBlock(outEncoding, inEos = false)) {
             return false
         }
         if (tailDrainStarted && !tailDrainComplete) {
-            if (!drainLinearTail(outEncoding)) {
+            if (!drainLinearTail(outEncoding, inEos = false)) {
                 return false
             }
+            if (!applyDueFormatBoundaries(outEncoding, inEos = false)) return false
             tailDrainComplete = true
             val pending = pendingReconfigure
             if (pending != null) {
                 pendingReconfigure = null
-                applyConfigureNow(pending.inputFormat, pending.specifiedBufferSize, pending.outputChannels)
+                runDeferredConfigure(inEos = false) {
+                    applyConfigureNow(
+                        pending.inputFormat,
+                        pending.specifiedBufferSize,
+                        pending.outputChannels,
+                        flushPendingBoundaries = true,
+                    )
+                }
                 return handleBuffer(inputBuffer, presentationTimeUs, encodedAccessUnitCount)
             }
         }
@@ -508,34 +618,36 @@ class PrecisionAudioSink(
             return fullyDrained
         }
 
-        // B4: In linear mode, hold input with normal backpressure until the matching kernel
-        // is ready. After 1 second, fall back to Minimum-phase ParametricEqProcessor.
+        // B4 + Dispatch 10 #2: In linear mode, hold input ONLY before the first kernel of a stream.
+        // After linearStreamStarted, a missing kernel keeps playing the current kernel and crossfades
+        // when the new one arrives. Use an explicit boolean flag for waiting (never clock == 0L).
         if (isLinearConfigured()) {
-            val kernel = linearKernelProvider?.invoke(configuredSampleRate)
-            if (kernel == null) {
-                val nowNs = monotonicClockNs()
-                if (linearWaitStartNs == 0L) {
-                    linearWaitStartNs = nowNs
-                }
-                if (nowNs - linearWaitStartNs >= LINEAR_KERNEL_TIMEOUT_NS) {
-                    usingMinimumFallback = true
-                    linearWaitStartNs = 0L
-                    ObsidianLog.w(
-                        TAG,
-                        "Linear-phase EQ kernel timed out after 1s at ${configuredSampleRate}Hz; falling back to minimum-phase EQ for this stream",
-                    )
+            val kernel = linearKernelProvider?.invoke(configuredSampleRate, latchedLinearQuality)
+            if (!linearStreamStarted) {
+                if (kernel == null) {
+                    val nowNs = monotonicClockNs()
+                    if (!linearWaitingForKernel) {
+                        linearWaitingForKernel = true
+                        linearWaitStartNs = nowNs
+                    }
+                    if (nowNs - linearWaitStartNs >= LINEAR_KERNEL_TIMEOUT_NS) {
+                        usingMinimumFallback = true
+                        linearWaitingForKernel = false
+                        ObsidianLog.w(
+                            TAG,
+                            "Linear-phase EQ kernel timed out after 1s at ${configuredSampleRate}Hz; falling back to minimum-phase EQ for this stream",
+                        )
+                    } else {
+                        return false
+                    }
                 } else {
-                    return false
-                }
-            } else {
-                linearWaitStartNs = 0L
-                if (!linearStreamStarted) {
+                    linearWaitingForKernel = false
                     dspChain.linearEq.snapKernel(kernel)
                     trimRemaining = dspChain.linearEq.latencyFrames
                     linearStreamStarted = true
-                } else {
-                    dspChain.linearEq.updateKernel(kernel)
                 }
+            } else if (kernel != null) {
+                dspChain.linearEq.updateKernel(kernel)
             }
         }
 
@@ -586,7 +698,7 @@ class PrecisionAudioSink(
                 if (onProcessDurationNs != null) onProcessDurationNs.invoke(System.nanoTime() - t0)
 
                 val keptFrames = stageLinearOutput(audioBlock, decodedFrames)
-                if (keptFrames > 0 && !drainEmitBlock(outEncoding)) {
+                if (keptFrames > 0 && !drainEmitBlock(outEncoding, inEos = false)) {
                     return false
                 }
             } else {
@@ -665,6 +777,8 @@ class PrecisionAudioSink(
         dspChain.transition.leadUs = 0L
         streaming = false
         clearLinearTimingState()
+        latchedPhaseMode = phaseModeProvider()
+        latchedLinearQuality = linearQualityProvider()
         outputByteBuffer.clear()
         outputByteBuffer.flip()
         audioBlock.clear()
@@ -685,6 +799,8 @@ class PrecisionAudioSink(
         streaming = false
         processCounter = 0L
         clearLinearTimingState()
+        latchedPhaseMode = phaseModeProvider()
+        latchedLinearQuality = linearQualityProvider()
         outputByteBuffer.clear()
         outputByteBuffer.flip()
         audioBlock.clear()
@@ -757,36 +873,41 @@ class PrecisionAudioSink(
             if (!drainPendingOutputByteBuffer()) return
             val outEncoding = targetOutputEncoding
             if (outEncoding != null) {
-                if (emitCount > 0 && !drainEmitBlock(outEncoding)) return
+                if (!applyDueFormatBoundaries(outEncoding, inEos = true)) return
+                if (emitCount > 0 && !drainEmitBlock(outEncoding, inEos = true)) return
                 if (linearStreamStarted && !usingMinimumFallback && !tailDrainComplete) {
                     if (!tailDrainStarted) {
                         tailFramesRemaining = dspChain.linearEq.latencyFrames
                         tailDrainStarted = true
                     }
-                    if (!drainLinearTail(outEncoding)) return
+                    if (!drainLinearTail(outEncoding, inEos = true)) return
+                    if (!applyDueFormatBoundaries(outEncoding, inEos = true)) return
                     tailDrainComplete = true
                     val pending = pendingReconfigure
                     if (pending != null) {
                         pendingReconfigure = null
-                        applyConfigureNow(pending.inputFormat, pending.specifiedBufferSize, pending.outputChannels)
+                        runDeferredConfigure(inEos = true) {
+                            applyConfigureNow(
+                                pending.inputFormat,
+                                pending.specifiedBufferSize,
+                                pending.outputChannels,
+                                flushPendingBoundaries = true,
+                            )
+                        }
                         return
                     }
                 }
             }
         }
-        if (!delegateEosCalled) {
-            delegateEosCalled = true
-            delegate.playToEndOfStream()
-        }
+        // Dispatch 10 #1: Forward EVERY playToEndOfStream() call once our own tail is out.
+        delegate.playToEndOfStream()
     }
 
     override fun isEnded(): Boolean {
         if (isPrecisionActive &&
-            (outputByteBuffer.hasRemaining() || emitCount > 0 || tailFramesRemaining > 0 || pendingReconfigure != null)
+            (outputByteBuffer.hasRemaining() || emitCount > 0 || tailFramesRemaining > 0 || pendingReconfigure != null ||
+                (linearStreamStarted && !usingMinimumFallback && tailDrainStarted && !tailDrainComplete))
         ) {
-            return false
-        }
-        if (linearStreamStarted && !usingMinimumFallback && tailDrainStarted && !delegateEosCalled) {
             return false
         }
         return delegate.isEnded()
@@ -794,7 +915,8 @@ class PrecisionAudioSink(
 
     override fun hasPendingData(): Boolean {
         if (isPrecisionActive &&
-            (outputByteBuffer.hasRemaining() || emitCount > 0 || tailFramesRemaining > 0 || pendingReconfigure != null)
+            (outputByteBuffer.hasRemaining() || emitCount > 0 || tailFramesRemaining > 0 || pendingReconfigure != null ||
+                (linearStreamStarted && !usingMinimumFallback && tailDrainStarted && !tailDrainComplete))
         ) {
             return true
         }
@@ -806,17 +928,58 @@ class PrecisionAudioSink(
         emitCount = 0
         timeline.clear()
         boundaryQueue.clear()
+        formatBoundaryQueue.clear()
         inputFrameCursor = 0L
         outputFrameCursor = 0L
         trimRemaining = 0
         linearStreamStarted = false
+        linearWaitingForKernel = false
         linearWaitStartNs = 0L
         usingMinimumFallback = false
         tailFramesRemaining = 0
         tailDrainStarted = false
         tailDrainComplete = false
-        delegateEosCalled = false
         pendingReconfigure = null
+    }
+
+    private fun runDeferredConfigure(inEos: Boolean, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: AudioSink.ConfigurationException) {
+            if (inEos) {
+                throw AudioSink.WriteException(
+                    PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                    e.format,
+                    /* isRecoverable = */ false,
+                ).apply { initCause(e) }
+            } else {
+                throw AudioSink.InitializationException(
+                    e.message ?: "Deferred audio sink configuration failed",
+                    0,
+                    e.format,
+                    /* isRecoverable = */ false,
+                    e,
+                )
+            }
+        }
+    }
+
+    private fun applyDueFormatBoundaries(outEncoding: PcmEncoding, inEos: Boolean): Boolean {
+        if (outputByteBuffer.hasRemaining()) return false
+        while (!formatBoundaryQueue.isEmpty() && formatBoundaryQueue.peekFrame() <= outputFrameCursor) {
+            val fmt = formatBoundaryQueue.peekFormat()
+            val bufSize = formatBoundaryQueue.peekBufferSize()
+            val outCh = formatBoundaryQueue.peekOutputChannels()
+            formatBoundaryQueue.pop()
+            val delegateFormat = fmt.buildUpon()
+                .setPcmEncoding(outEncoding.toMedia3PcmEncoding())
+                .build()
+            runDeferredConfigure(inEos) {
+                delegate.configure(delegateFormat, bufSize, outCh)
+            }
+            activeFormat = fmt
+        }
+        return true
     }
 
     private fun drainPendingOutputByteBuffer(): Boolean {
@@ -846,20 +1009,26 @@ class PrecisionAudioSink(
         return kept
     }
 
-    private fun drainEmitBlock(outEncoding: PcmEncoding): Boolean {
+    private fun drainEmitBlock(outEncoding: PcmEncoding, inEos: Boolean): Boolean {
         while (emitCount > 0) {
-            // D8: Fire LoudnessProcessor.onStreamBoundary() at the exact boundary frame,
-            // applying the mediaId captured when that boundary entered the convolver.
+            // Apply queued same-format configure() boundaries strictly after all old frames are accepted.
+            if (!applyDueFormatBoundaries(outEncoding, inEos)) return false
+
+            // D8 + Dispatch 10 #5: Fire LoudnessProcessor.onStreamBoundary(mediaId) at the exact boundary
+            // frame without overwriting a newer loudness.nextMediaId.
             while (!boundaryQueue.isEmpty() && boundaryQueue.peekFrame() <= outputFrameCursor) {
                 val boundaryMediaId = boundaryQueue.peekMediaId()
                 boundaryQueue.pop()
-                if (boundaryMediaId != null) {
-                    dspChain.loudness.nextMediaId = boundaryMediaId
-                }
-                dspChain.onStreamBoundary()
+                dspChain.onStreamBoundary(boundaryMediaId)
             }
 
             var sliceFrames = emitCount
+            if (!formatBoundaryQueue.isEmpty()) {
+                val untilFmtBoundary = formatBoundaryQueue.peekFrame() - outputFrameCursor
+                if (untilFmtBoundary in 1 until sliceFrames.toLong()) {
+                    sliceFrames = untilFmtBoundary.toInt()
+                }
+            }
             if (!boundaryQueue.isEmpty()) {
                 val untilBoundary = boundaryQueue.peekFrame() - outputFrameCursor
                 if (untilBoundary in 1 until sliceFrames.toLong()) {
@@ -921,10 +1090,10 @@ class PrecisionAudioSink(
             }
         }
         emitOffset = 0
-        return true
+        return applyDueFormatBoundaries(outEncoding, inEos)
     }
 
-    private fun drainLinearTail(outEncoding: PcmEncoding): Boolean {
+    private fun drainLinearTail(outEncoding: PcmEncoding, inEos: Boolean): Boolean {
         while (tailFramesRemaining > 0) {
             val chunkFrames = minOf(tailFramesRemaining, audioBlock.capacityFrames)
             audioBlock.reset(chunkFrames)
@@ -935,7 +1104,7 @@ class PrecisionAudioSink(
             tailFramesRemaining -= chunkFrames
 
             val kept = stageLinearOutput(audioBlock, chunkFrames)
-            if (kept > 0 && !drainEmitBlock(outEncoding)) {
+            if (kept > 0 && !drainEmitBlock(outEncoding, inEos)) {
                 return false
             }
         }

@@ -31,9 +31,23 @@ class DspChain(
         loudness.configure(sampleRate, channelCount)
     }
 
+    /** Configures non-linear processors so Minimum-mode playback never builds linear FFT state. */
+    fun configureWithoutLinear(sampleRate: Int, channelCount: Int) {
+        this.currentSampleRate = sampleRate
+        spatial.configure(sampleRate, channelCount)
+        parametricEq.configure(sampleRate, channelCount)
+        transition.configure(sampleRate, channelCount)
+        loudness.configure(sampleRate, channelCount)
+    }
+
     /** A new track has begun gaplessly on this sink. */
     fun onStreamBoundary() {
         loudness.onStreamBoundary()
+    }
+
+    /** A new track has begun gaplessly with a captured media id (does not alter `loudness.nextMediaId`). */
+    fun onStreamBoundary(mediaId: String?) {
+        loudness.onStreamBoundary(mediaId)
     }
 
     fun processSpatial(block: AudioBlock) {
