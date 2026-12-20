@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.annotation.VisibleForTesting
 import com.varun.obsidian.core.utils.ObsidianLog
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -26,13 +27,19 @@ object SecureCredentialStore {
     private const val PREFS_NAME = "obsidian_secure_credentials"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_BITS = 128
-    private const val PREFIX = "enc:v1:"
+    private const val PREFIX_V1 = "enc:v1:"
+    private const val PREFIX_V2 = "enc:v2:"
+
+    @VisibleForTesting
+    @Volatile
+    internal var testStoreOverride: MutableMap<String, String>? = null
 
     private fun prefs(context: Context): SharedPreferences {
         val appContext = runCatching { context.applicationContext }.getOrNull() ?: context
         return appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
+    @Synchronized
     private fun getOrCreateKey(): SecretKey? {
         return try {
             val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -50,41 +57,50 @@ object SecureCredentialStore {
                 .build()
             keyGenerator.init(spec)
             keyGenerator.generateKey()
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             ObsidianLog.w(TAG, "Android Keystore unavailable: ${e.javaClass.simpleName}")
             null
         }
     }
 
-    private fun encrypt(plaintext: String): String? {
+    private fun encrypt(keyName: String, plaintext: String): String? {
         val key = getOrCreateKey() ?: return null
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher.updateAAD(keyName.toByteArray(Charsets.UTF_8))
             val iv = cipher.iv
             val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
             val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
             val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
-            "$PREFIX$ivB64:$ctB64"
-        } catch (e: Throwable) {
+            "$PREFIX_V2$ivB64:$ctB64"
+        } catch (e: Exception) {
             ObsidianLog.w(TAG, "Encryption failed: ${e.javaClass.simpleName}")
             null
         }
     }
 
-    private fun decrypt(encoded: String): String? {
-        if (!encoded.startsWith(PREFIX)) return null
+    private fun decrypt(keyName: String, encoded: String): String? {
+        val useAad = when {
+            encoded.startsWith(PREFIX_V2) -> true
+            encoded.startsWith(PREFIX_V1) -> false
+            else -> return null
+        }
+        val prefix = if (useAad) PREFIX_V2 else PREFIX_V1
         val key = getOrCreateKey() ?: return null
         return try {
-            val payload = encoded.removePrefix(PREFIX)
+            val payload = encoded.removePrefix(prefix)
             val parts = payload.split(':', limit = 2)
             if (parts.size != 2) return null
             val iv = Base64.decode(parts[0], Base64.NO_WRAP)
             val ct = Base64.decode(parts[1], Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            if (useAad) {
+                cipher.updateAAD(keyName.toByteArray(Charsets.UTF_8))
+            }
             String(cipher.doFinal(ct), Charsets.UTF_8)
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             ObsidianLog.w(TAG, "Decryption failed: ${e.javaClass.simpleName}")
             null
         }
@@ -93,6 +109,7 @@ object SecureCredentialStore {
     /**
      * Reads a secret by [key]. If missing, attempts one-time migration from [legacyPrefs]
      * using [legacyKey] and removes the plaintext value from [legacyPrefs].
+     * Fails closed if encrypted storage is unavailable (never returns or stores plaintext on disk).
      */
     fun getSecret(
         context: Context,
@@ -100,50 +117,73 @@ object SecureCredentialStore {
         legacyPrefs: SharedPreferences? = null,
         legacyKey: String = key,
     ): String? {
+        testStoreOverride?.let { return it[key] }
+
         val store = prefs(context)
         val stored = store.getString(key, null)
         if (!stored.isNullOrBlank()) {
-            return decrypt(stored) ?: if (!stored.startsWith(PREFIX)) stored else null
+            val decrypted = decrypt(key, stored) ?: return null
+            // Transparently upgrade legacy enc:v1: entries to enc:v2: (with key-bound AAD)
+            if (stored.startsWith(PREFIX_V1)) {
+                encrypt(key, decrypted)?.let { reEncrypted ->
+                    store.edit().putString(key, reEncrypted)?.apply()
+                }
+            }
+            return decrypted
         }
 
         // One-time migration from plaintext SharedPreferences
         val legacyValue = legacyPrefs?.getString(legacyKey, null)?.takeIf { it.isNotBlank() }
         if (legacyValue != null) {
-            putSecret(context, key, legacyValue)
-            legacyPrefs.edit().remove(legacyKey)?.apply()
-            return legacyValue
+            val saved = putSecret(context, key, legacyValue, legacyPrefs, legacyKey)
+            return if (saved) legacyValue else null
         }
         return null
     }
 
-    fun putSecret(context: Context, key: String, value: String?, legacyPrefs: SharedPreferences? = null, legacyKey: String = key) {
-        val store = prefs(context)
+    /**
+     * Stores [value] encrypted with Android Keystore AES-256-GCM (AAD-bound to [key]).
+     * Returns true if stored (or removed), false if encryption failed (fail-closed: never writes plaintext).
+     */
+    fun putSecret(
+        context: Context,
+        key: String,
+        value: String?,
+        legacyPrefs: SharedPreferences? = null,
+        legacyKey: String = key
+    ): Boolean {
         val clean = value?.takeIf { it.isNotEmpty() }
-        if (clean == null) {
-            store.edit().remove(key)?.apply()
+        testStoreOverride?.let { override ->
+            if (clean == null) override.remove(key) else override[key] = clean
             legacyPrefs?.edit()?.remove(legacyKey)?.apply()
-            return
+            return true
         }
-        val encrypted = encrypt(clean)
-        if (encrypted != null) {
-            store.edit().putString(key, encrypted)?.apply()
-            // Ensure legacy plaintext copy is scrubbed
-            legacyPrefs?.edit()?.remove(legacyKey)?.apply()
+
+        val store = prefs(context)
+        if (clean == null) {
+            store.edit().remove(key)?.commit()
+            legacyPrefs?.edit()?.remove(legacyKey)?.commit()
+            return true
+        }
+        val encrypted = encrypt(key, clean)
+        return if (encrypted != null) {
+            store.edit().putString(key, encrypted)?.commit()
+            legacyPrefs?.edit()?.remove(legacyKey)?.commit()
+            true
         } else {
-            // JVM unit-test / broken-keystore fallback: do not crash caller, store under dedicated excluded prefs
-            store.edit().putString(key, clean)?.apply()
-            if (legacyPrefs !== store) {
-                legacyPrefs?.edit()?.remove(legacyKey)?.apply()
-            }
+            ObsidianLog.w(TAG, "Refusing to persist plaintext credential for key: $key")
+            false
         }
     }
 
     fun removeSecret(context: Context, key: String, legacyPrefs: SharedPreferences? = null, legacyKey: String = key) {
-        prefs(context).edit().remove(key)?.apply()
-        legacyPrefs?.edit()?.remove(legacyKey)?.apply()
+        testStoreOverride?.remove(key)
+        prefs(context).edit().remove(key)?.commit()
+        legacyPrefs?.edit()?.remove(legacyKey)?.commit()
     }
 
     fun clearAll(context: Context) {
-        prefs(context).edit().clear()?.apply()
+        testStoreOverride?.clear()
+        prefs(context).edit().clear()?.commit()
     }
 }

@@ -9,7 +9,9 @@ import com.varun.obsidian.core.data.local.UserPreferencesManager
 import com.varun.obsidian.core.network.ObsidianDns
 import com.varun.obsidian.core.utils.ObsidianLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 
 /**
  * One-tap wipe for all user sessions, tokens, cookies, WebView storage, and DNS cache.
@@ -22,23 +24,48 @@ object PrivacySessionCleaner {
         context: Context,
         userAccountManager: UserAccountManager,
         userPreferencesManager: UserPreferencesManager,
-    ) = withContext(Dispatchers.Main) {
-        runCatching { userAccountManager.signOut() }
-        runCatching { userPreferencesManager.spotifySpdcToken = "" }
-        runCatching { SpotifyToken.invalidate() }
-        runCatching { userPreferencesManager.clearMonochromeSession() }
-        runCatching { SecureCredentialStore.clearAll(context) }
+    ): List<String> = withContext(Dispatchers.Main) {
+        val failures = mutableListOf<String>()
+
+        fun runStep(name: String, block: () -> Unit) {
+            runCatching(block).onFailure { e ->
+                failures += name
+                ObsidianLog.w(TAG, "Cleanup step '$name' failed: ${e.javaClass.simpleName}")
+            }
+        }
+
+        runStep("account_sign_out") { userAccountManager.signOut() }
+        runStep("spotify_token") { userPreferencesManager.spotifySpdcToken = "" }
+        runStep("spotify_cache") { SpotifyToken.invalidate() }
+        runStep("monochrome_session") { userPreferencesManager.clearMonochromeSession() }
+        runStep("secure_credentials") { SecureCredentialStore.clearAll(context) }
+
         runCatching {
             val cookieManager = CookieManager.getInstance()
-            cookieManager.removeAllCookies(null)
+            suspendCancellableCoroutine { cont ->
+                cookieManager.removeAllCookies {
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
             cookieManager.flush()
+        }.onFailure { e ->
+            failures += "webview_cookies"
+            ObsidianLog.w(TAG, "Cleanup step 'webview_cookies' failed: ${e.javaClass.simpleName}")
         }
-        runCatching {
+
+        runStep("webview_storage") {
             WebStorage.getInstance().deleteAllData()
         }
+
         withContext(Dispatchers.IO) {
-            runCatching { ObsidianDns.clearCache() }
+            runStep("dns_cache") { ObsidianDns.clearCache() }
         }
-        ObsidianLog.i(TAG, "Cleared all sessions, tokens, WebView storage, and DNS cache")
+
+        if (failures.isEmpty()) {
+            ObsidianLog.i(TAG, "Cleared all sessions, tokens, WebView storage, and DNS cache")
+        } else {
+            ObsidianLog.w(TAG, "Session cleanup finished with failures: ${failures.joinToString()}")
+        }
+        failures
     }
 }

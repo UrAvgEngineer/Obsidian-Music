@@ -9,6 +9,16 @@ import org.junit.Test
  * must pass through untouched (never crash, never reset the user's choice).
  */
 class UserPreferencesManagerTest {
+    @org.junit.Before
+    fun setupSecureStoreOverride() {
+        com.varun.obsidian.core.security.SecureCredentialStore.testStoreOverride = mutableMapOf()
+    }
+
+    @org.junit.After
+    fun clearSecureStoreOverride() {
+        com.varun.obsidian.core.security.SecureCredentialStore.testStoreOverride = null
+    }
+
     @Test fun connectionRequiresAnInternetRouteWithoutCaptivePortal() {
         assertEquals(false, usableNetwork(false, false))
         assertEquals(false, usableNetwork(true, true))
