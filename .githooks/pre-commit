@@ -110,7 +110,9 @@ gh_pat='gh[pousr]''_[0-9A-Za-z]{36}'
 gh_fine_pat='github_''pat_[0-9A-Za-z_]{20,}'
 aws_pat='AK''IA[0-9A-Z]{16}'
 cookie_pat='(sp_''dc|SAP''ISID|__Secure-[13]PAP''ISID)[[:space:]]*=[[:space:]]*[A-Za-z0-9._~+/=-]{16,}'
-email_pat='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+# Last label must look like a domain ending (com, COM, Com), not a camelCase code identifier
+# such as Kotlin's this@Outer.someMethod. The trailing check keeps it from matching a prefix.
+email_pat='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.([A-Za-z][a-z]+|[A-Z]{2,})([^A-Za-z0-9]|$)'
 win_home_pat='[A-Za-z]:\\{1,2}Us''ers\\{1,2}[^\\[:space:]"'"'"']+'
 unix_home_pat='(^|[^A-Za-z0-9_.-])(/Us''ers/|/ho''me/)[^/[:space:]"'"'"']+'
 unix_home_extract='(/Us''ers/|/ho''me/)[^/[:space:]"'"'"']+'
@@ -134,7 +136,7 @@ if printf '%s\n' "$added" | grep -qiE -e "$cookie_pat"; then
 fi
 
 # 6. Non-noreply emails (allow only *@users.noreply.github.com and *@example.com)
-emails="$(printf '%s\n' "$added" | grep -oE -e "$email_pat" || true)"
+emails="$(printf '%s\n' "$added" | grep -oE -e "$email_pat" | sed -E 's/[^A-Za-z0-9]$//' || true)"
 for em in $emails; do
   if ! is_safe_email "$em"; then
     echo "ERROR: Non-noreply email address detected in staged changes (only users.noreply.github.com and example.com are allowed)." >&2
