@@ -2049,7 +2049,7 @@ fun ProfileScreen(
                             )
 
                             HorizontalDivider(
-                                color = Color(0xFF1E2028),
+                                color = ObsidianChrome.neutral(Color(0xFF1E2028), MaterialTheme.obsidian.outline),
                                 thickness = 0.75.dp,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
@@ -2069,7 +2069,7 @@ fun ProfileScreen(
                             )
 
                             HorizontalDivider(
-                                color = Color(0xFF1E2028),
+                                color = ObsidianChrome.neutral(Color(0xFF1E2028), MaterialTheme.obsidian.outline),
                                 thickness = 0.75.dp,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
@@ -2083,14 +2083,14 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = Color(0xFF8E95A5),
+                                        tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
                             )
 
                             HorizontalDivider(
-                                color = Color(0xFF1E2028),
+                                color = ObsidianChrome.neutral(Color(0xFF1E2028), MaterialTheme.obsidian.outline),
                                 thickness = 0.75.dp,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
@@ -2104,14 +2104,14 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = Color(0xFFEF4444),
+                                        tint = ObsidianChrome.neutral(Color(0xFFEF4444), LightModalStyle.destructive),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
                             )
 
                             HorizontalDivider(
-                                color = Color(0xFF1E2028),
+                                color = ObsidianChrome.neutral(Color(0xFF1E2028), MaterialTheme.obsidian.outline),
                                 thickness = 0.75.dp,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
@@ -2148,9 +2148,10 @@ fun ProfileScreen(
                 },
                 useDialogWindow = true,
                 hazeState = null,
-                containerColor = Color.Black,
-                borderColor = Color.White.copy(alpha = 0.10f),
+                containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+                borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
                 title = "Privacy & Network Disclosure",
+                useLightThemePalette = true,
                 confirmText = "Got it",
                 dismissText = "Close",
                 onConfirm = {
@@ -2166,7 +2167,7 @@ fun ProfileScreen(
                         "• Translation: translate.googleapis.com\n\n" +
                         "Enable \"Primary Lyrics Only\" to stop third-party lyrics/translation fan-out, or \"Private / Offline Session\" to pause all optional external metadata calls.\n\n" +
                         "Session cookies and tokens are encrypted at rest with Android Keystore (AES-256-GCM) and excluded from backups.",
-                    color = Color(0xFFD4D8E1),
+                    color = ObsidianChrome.neutral(Color(0xFFD4D8E1), LightModalStyle.supporting),
                     fontSize = 13.sp,
                     lineHeight = 19.sp
                 )
@@ -2179,9 +2180,10 @@ fun ProfileScreen(
                 onDismissRequest = { showClearSessionsConfirmDialog = false },
                 useDialogWindow = true,
                 hazeState = null,
-                containerColor = Color.Black,
-                borderColor = Color.White.copy(alpha = 0.10f),
+                containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+                borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
                 title = "Clear All Sessions & Tokens?",
+                useLightThemePalette = true,
                 confirmText = "Clear All",
                 isDestructive = true,
                 onConfirm = {
@@ -2198,7 +2200,7 @@ fun ProfileScreen(
             ) {
                 Text(
                     text = "This signs you out of YouTube Music, deletes your Spotify sp_dc cookie and Monochrome token, clears WebView cookies/storage, and flushes the DNS cache. Your local music files and playlists are kept.",
-                    color = Color(0xFFD4D8E1),
+                    color = ObsidianChrome.neutral(Color(0xFFD4D8E1), LightModalStyle.supporting),
                     fontSize = 13.sp,
                     lineHeight = 19.sp
                 )
