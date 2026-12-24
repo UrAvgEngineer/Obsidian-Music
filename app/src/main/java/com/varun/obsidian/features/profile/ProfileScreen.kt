@@ -1,5 +1,19 @@
 package com.varun.obsidian.features.profile
 
+import com.varun.obsidian.core.components.LightModalStyle
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.core.components.rememberSelectionFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.selectable
+import com.varun.obsidian.core.data.local.AppThemeMode
+import com.varun.obsidian.theme.LocalBottomChromeClearance
+import com.varun.obsidian.theme.ObsidianLayout
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MusicNote
+
+import com.varun.obsidian.theme.ObsidianChrome
+
 import com.varun.obsidian.core.ui.backdropSource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.BackHandler
@@ -57,6 +71,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -180,19 +196,30 @@ fun ProfileScreen(
     val monochromeSessionToken by spotifyViewModel.userPreferencesManager.monochromeSessionTokenFlow.collectAsStateWithLifecycle()
     val monochromeSessionExpiresAtSec by spotifyViewModel.userPreferencesManager.monochromeSessionExpiresAtSecFlow.collectAsStateWithLifecycle()
     val monochromeSessionAlert by com.varun.obsidian.core.sources.monochrome.MonochromeSource.sessionRequiredAlert.collectAsStateWithLifecycle()
+    val monochromeVerificationStatus by com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.status.collectAsStateWithLifecycle()
     var showMonochromeFocusDialog by remember { mutableStateOf(false) }
-    var showMonochromeChallengeDialog by remember { mutableStateOf(false) }
-    var monochromeChallengeError by remember { mutableStateOf<String?>(null) }
-    var monochromeChallengeBusy by remember { mutableStateOf(false) }
-    val hasValidMonochromeSession = remember(monochromeSessionToken, monochromeSessionExpiresAtSec) {
+    var showThemePicker by remember { mutableStateOf(false) }
+    val themeMode by spotifyViewModel.userPreferencesManager.themeModeFlow.collectAsStateWithLifecycle()
+    var monochromeExpiryTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(monochromeSessionToken, monochromeSessionExpiresAtSec) {
+        if (monochromeSessionToken.isNotBlank() && monochromeSessionExpiresAtSec > 0L) {
+            val remainingMs = ((monochromeSessionExpiresAtSec - 60L) - (System.currentTimeMillis() / 1000L)) * 1000L
+            if (remainingMs > 0L) {
+                kotlinx.coroutines.delay(remainingMs.coerceAtMost(6 * 60 * 60_000L))
+                monochromeExpiryTick++
+            }
+        }
+    }
+    val hasValidMonochromeSession = remember(monochromeSessionToken, monochromeSessionExpiresAtSec, monochromeExpiryTick) {
         monochromeSessionToken.isNotBlank() &&
             (monochromeSessionExpiresAtSec == 0L || monochromeSessionExpiresAtSec - 60L > (System.currentTimeMillis() / 1000L))
     }
     fun verifyNativeLosslessIfNeeded() {
-        if (!spotifyViewModel.userPreferencesManager.hasValidMonochromeSession() || monochromeSessionAlert) {
-            monochromeChallengeError = null
-            showMonochromeChallengeDialog = true
-        }
+        com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.notifySessionNeeded(
+            reason = "quality_selected",
+            bypassBackoff = true,
+            resetInteractive = true,
+        )
     }
     val showMonochromeCard = wifiQuality == com.varun.obsidian.core.settings.AudioQuality.MONOCHROME_LOSSLESS ||
         cellularQuality == com.varun.obsidian.core.settings.AudioQuality.MONOCHROME_LOSSLESS ||
@@ -292,7 +319,7 @@ fun ProfileScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .backdropSource(state = localHazeState)
-                .background(Color(0xFF000000))
+                .background(ObsidianChrome.background)
                 .animatedStatusBarsPadding()
                 .landscapeSafeHorizontalPadding()
         ) {
@@ -312,7 +339,7 @@ fun ProfileScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color.White
+                            tint = ObsidianChrome.ink
                         )
                     }
                 }
@@ -324,7 +351,7 @@ fun ProfileScreen(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.5.sp
                     ),
-                    color = Color.White
+                    color = ObsidianChrome.ink
                 )
             }
 
@@ -344,7 +371,7 @@ fun ProfileScreen(
                     LazyColumn(
                         state = settingsListState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 130.dp),
+                        contentPadding = PaddingValues(bottom = LocalBottomChromeClearance.current),
                         verticalArrangement = Arrangement.spacedBy(24.dp)
                     ) {
                         if (activeSubPage == null) {
@@ -363,10 +390,10 @@ fun ProfileScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(20.dp))
-                                    .background(Color.Black)
+                                    .background(ObsidianChrome.background)
                                     .border(
                                         1.dp,
-                                        if (needsRelogin) Color(0xFFEF4444).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f),
+                                        if (needsRelogin) Color(0xFFEF4444).copy(alpha = 0.55f) else ObsidianChrome.ink.copy(alpha = 0.10f),
                                         RoundedCornerShape(20.dp)
                                     )
                                     .clickable(enabled = needsRelogin) { showLoginDialog = true }
@@ -381,7 +408,7 @@ fun ProfileScreen(
                                         modifier = Modifier
                                             .size(50.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF2E313D)),
+                                            .background(ObsidianChrome.neutral(Color(0xFF2E313D), Color(0xFFE7E1D7))),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (account?.avatarUrl?.isNotBlank() == true) {
@@ -396,7 +423,7 @@ fun ProfileScreen(
                                                 painter = painterResource(id = R.drawable.ic_profile_placeholder_white),
                                                 contentDescription = null,
                                                 contentScale = ContentScale.Fit,
-                                                colorFilter = ColorFilter.tint(Color.White),
+                                                colorFilter = ColorFilter.tint(ObsidianChrome.ink),
                                                 modifier = Modifier.size(24.dp)
                                             )
                                         }
@@ -412,7 +439,7 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 16.sp
                                             ),
-                                            color = Color.White,
+                                            color = ObsidianChrome.ink,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -464,8 +491,8 @@ fun ProfileScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(20.dp))
-                                    .background(Color.Black)
-                                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
+                                    .background(ObsidianChrome.background)
+                                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
                                     .clickable { showLoginDialog = true }
                                     .padding(16.dp)
                             ) {
@@ -477,14 +504,14 @@ fun ProfileScreen(
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF2E313D)),
+                                            .background(ObsidianChrome.neutral(Color(0xFF2E313D), Color(0xFFE7E1D7))),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Image(
                                             painter = painterResource(id = R.drawable.ic_profile_placeholder_white),
                                             contentDescription = null,
                                             contentScale = ContentScale.Fit,
-                                            colorFilter = ColorFilter.tint(Color.White),
+                                            colorFilter = ColorFilter.tint(ObsidianChrome.ink),
                                             modifier = Modifier.size(24.dp)
                                         )
                                     }
@@ -498,7 +525,7 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 15.sp
                                             ),
-                                            color = Color.White
+                                            color = ObsidianChrome.ink
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
@@ -516,7 +543,7 @@ fun ProfileScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(Color.White.copy(alpha = 0.12f))
+                                            .background(ObsidianChrome.ink.copy(alpha = 0.12f))
                                             .pressableScale(0.95f, hapticsEnabled = false)
                                             .tapHapticClickable { showLoginDialog = true }
                                             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -526,7 +553,7 @@ fun ProfileScreen(
                                             text = "Sign In",
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color.White
+                                            color = ObsidianChrome.ink
                                         )
                                     }
                                 }
@@ -556,7 +583,7 @@ fun ProfileScreen(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 1.sp
                                 ),
-                                color = Color.White,
+                                color = ObsidianChrome.ink,
                                 modifier = Modifier.padding(start = 12.dp, bottom = 8.dp)
                             )
 
@@ -574,8 +601,8 @@ fun ProfileScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(20.dp))
-                                    .background(Color(0xFF22242B))
-                                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                                    .background(ObsidianChrome.neutral(Color(0xFF22242B), ObsidianChrome.lightRaised))
+                                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
                                     .pressableScale(0.97f, hapticsEnabled = false)
                                     .tapHapticClickable { onNavigateToCheckUpdate() }
                                     .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -588,13 +615,13 @@ fun ProfileScreen(
                                         modifier = Modifier
                                             .size(46.dp)
                                             .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.1f)),
+                                            .background(ObsidianChrome.ink.copy(alpha = 0.1f)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.SystemUpdate,
                                             contentDescription = "Update Available",
-                                            tint = Color.White,
+                                            tint = ObsidianChrome.ink,
                                             modifier = Modifier.size(24.dp)
                                         )
                                     }
@@ -608,7 +635,7 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 15.5.sp
                                             ),
-                                            color = Color.White
+                                            color = ObsidianChrome.ink
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
@@ -627,7 +654,7 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                         contentDescription = "Open Update",
-                                        tint = Color(0xFF8E95A5),
+                                        tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -649,27 +676,36 @@ fun ProfileScreen(
                             title = "Playback",
                             onClick = { activeSubPage = SettingsSubPage.PLAYBACK }
                         )
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                        HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
                         SettingsCategoryRow(
                             title = "Audio Quality",
                             onClick = { activeSubPage = SettingsSubPage.AUDIO_QUALITY }
                         )
                         if (showMonochromeCard) {
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
                             val monochromeVerified = hasValidMonochromeSession && !monochromeSessionAlert
+                            val monoStatusText = when {
+                                monochromeVerified -> null
+                                monochromeVerificationStatus == com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.VerificationStatus.VERIFYING -> "Verifying..."
+                                monochromeVerificationStatus == com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.VerificationStatus.INTERACTIVE_REQUIRED -> "Verify needed"
+                                else -> "Unverified"
+                            }
+                            val monoStatusColor = if (
+                                monochromeVerificationStatus == com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.VerificationStatus.VERIFYING
+                            ) Color(0xFFF59E0B) else Color(0xFFEF4444)
                             SettingsCategoryRow(
                                 title = "Native Lossless",
-                                statusText = if (!monochromeVerified) "Unverified" else null,
-                                statusColor = Color(0xFFEF4444),
+                                statusText = monoStatusText,
+                                statusColor = monoStatusColor,
                                 onClick = { activeSubPage = SettingsSubPage.NATIVE_LOSSLESS }
                             )
                         }
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                        HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
                         SettingsCategoryRow(
                             title = "Downloads",
                             onClick = { activeSubPage = SettingsSubPage.DOWNLOADS }
                         )
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                        HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
                         SettingsCategoryRow(
                             title = "Appearance",
                             onClick = { activeSubPage = SettingsSubPage.APPEARANCE }
@@ -687,7 +723,7 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp)
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color.Black)
+                                .background(ObsidianChrome.background)
                         ) {
                             val automixEnabled by spotifyViewModel.userPreferencesManager.automixEnabledFlow.collectAsStateWithLifecycle()
                             val automixPerformance by spotifyViewModel.userPreferencesManager.automixPerformanceModeFlow.collectAsStateWithLifecycle()
@@ -696,6 +732,8 @@ fun ProfileScreen(
                             var automixTransitionTime by remember(automixTransitionTimePref) { mutableStateOf(automixTransitionTimePref.toFloat()) }
                             val skipSilenceEnabled by spotifyViewModel.userPreferencesManager.skipSilenceEnabledFlow.collectAsStateWithLifecycle()
                             val spatialAudioEnabled by spotifyViewModel.userPreferencesManager.spatialAudioEnabledFlow.collectAsStateWithLifecycle()
+                            val spatial8dReverb by spotifyViewModel.userPreferencesManager.spatial8dReverbConfigFlow.collectAsStateWithLifecycle()
+                            val bitPerfectMode by spotifyViewModel.userPreferencesManager.bitPerfectModeFlow.collectAsStateWithLifecycle()
                             val outputPcmMode by spotifyViewModel.userPreferencesManager.outputPcmModeFlow.collectAsStateWithLifecycle()
 
                             // ── 1. AUTOMIX [BETA] ──
@@ -711,7 +749,7 @@ fun ProfileScreen(
                                         onCheckedChange = { isChecked ->
                                             spotifyViewModel.userPreferencesManager.automixEnabled = isChecked
                                         },
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
@@ -739,7 +777,7 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 15.sp
                                             ),
-                                            color = Color.White,
+                                            color = ObsidianChrome.ink,
                                             modifier = Modifier.weight(1f)
                                         )
 
@@ -748,7 +786,7 @@ fun ProfileScreen(
                                             onCheckedChange = { isChecked ->
                                                 spotifyViewModel.userPreferencesManager.automixAnalysisEnabled = isChecked
                                             },
-                                            activeColor = Color.White
+                                            activeColor = ObsidianChrome.ink
                                         )
                                     }
 
@@ -758,7 +796,7 @@ fun ProfileScreen(
                                         exit = shrinkVertically() + fadeOut()
                                     ) {
                                         Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+                                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f))
                                             Spacer(modifier = Modifier.height(10.dp))
                                             Text(
                                                 text = "Fallback Transition Time",
@@ -766,7 +804,7 @@ fun ProfileScreen(
                                                     fontWeight = FontWeight.SemiBold,
                                                     fontSize = 15.sp
                                                 ),
-                                                color = Color.White
+                                                color = ObsidianChrome.ink
                                             )
                                             Spacer(modifier = Modifier.height(8.dp))
                                             ObsidianDurationSlider(
@@ -776,7 +814,7 @@ fun ProfileScreen(
                                                     spotifyViewModel.userPreferencesManager.automixTransitionTime = automixTransitionTime.toInt()
                                                 },
                                                 valueRange = 5f..30f,
-                                                activeColor = Color.White,
+                                                activeColor = ObsidianChrome.ink,
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                         }
@@ -784,7 +822,7 @@ fun ProfileScreen(
                                 }
                             }
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // ── 2. AUTOMIX PERFORMANCE ──
                             SettingsRow(
@@ -798,20 +836,20 @@ fun ProfileScreen(
                                         Text(
                                             text = automixPerformance.label,
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color(0xFF8E95A5)
+                                            color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Color(0xFF8E95A5),
+                                            tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // ── 3. SKIP SILENCE ──
                             SettingsRow(
@@ -826,12 +864,12 @@ fun ProfileScreen(
                                         onCheckedChange = { isChecked ->
                                             spotifyViewModel.userPreferencesManager.skipSilenceEnabled = isChecked
                                         },
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // ── 5. SPATIAL AUDIO ──
                             SettingsRow(
@@ -846,12 +884,226 @@ fun ProfileScreen(
                                         onCheckedChange = { isChecked ->
                                             spotifyViewModel.userPreferencesManager.spatialAudioEnabled = isChecked
                                         },
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+
+                            // ── 5B. 8D AUDIO ──
+                            SettingsRow(
+                                icon = Icons.Rounded.Headphones,
+                                title = "8D Audio",
+                                onClick = {
+                                    spotifyViewModel.userPreferencesManager.audio8dEnabled = !spatial8dReverb.enabled8d
+                                },
+                                trailingContent = {
+                                    ObsidianSwitch(
+                                        checked = spatial8dReverb.enabled8d,
+                                        onCheckedChange = { isChecked ->
+                                            spotifyViewModel.userPreferencesManager.audio8dEnabled = isChecked
+                                        },
+                                        activeColor = ObsidianChrome.ink
+                                    )
+                                }
+                            )
+
+                            AnimatedVisibility(
+                                visible = spatial8dReverb.enabled8d,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                val minSpd = com.varun.obsidian.core.audio.Spatial8dReverbConfig.MIN_8D_SPEED_HZ
+                                val maxSpd = com.varun.obsidian.core.audio.Spatial8dReverbConfig.MAX_8D_SPEED_HZ
+                                val orbitSec = com.varun.obsidian.core.audio.Spatial8dReverbConfig.rotationSeconds(spatial8dReverb.speedHz)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp)
+                                        .padding(bottom = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Rotation Speed",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = ObsidianChrome.ink
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            AnimatedVisibility(
+                                                visible = spatial8dReverb.is8dModified,
+                                                enter = fadeIn(),
+                                                exit = fadeOut()
+                                            ) {
+                                                MiniResetButton(
+                                                    contentDescription = "Reset 8D Audio",
+                                                    onClick = {
+                                                        spotifyViewModel.userPreferencesManager.resetAudio8d()
+                                                    }
+                                                )
+                                            }
+                                            Text(
+                                                text = String.format(Locale.US, "%.1fs orbit", orbitSec),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
+                                            )
+                                        }
+                                    }
+                                    Slider(
+                                        value = spatial8dReverb.speedHz,
+                                        onValueChange = { hz ->
+                                            spotifyViewModel.userPreferencesManager.audio8dSpeedHz = hz
+                                        },
+                                        valueRange = minSpd..maxSpd,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = ObsidianChrome.ink,
+                                            activeTrackColor = ObsidianChrome.ink,
+                                            inactiveTrackColor = ObsidianChrome.ink.copy(alpha = 0.16f),
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (bitPerfectMode) {
+                                        Text(
+                                            text = "Bypasses bit-exact passthrough while active.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+
+                            // ── 5C. REVERB ──
+                            SettingsRow(
+                                icon = Icons.Rounded.Waves,
+                                title = "Reverb",
+                                onClick = {
+                                    spotifyViewModel.userPreferencesManager.reverbEnabled = !spatial8dReverb.reverbEnabled
+                                },
+                                trailingContent = {
+                                    ObsidianSwitch(
+                                        checked = spatial8dReverb.reverbEnabled,
+                                        onCheckedChange = { isChecked ->
+                                            spotifyViewModel.userPreferencesManager.reverbEnabled = isChecked
+                                        },
+                                        activeColor = ObsidianChrome.ink
+                                    )
+                                }
+                            )
+
+                            AnimatedVisibility(
+                                visible = spatial8dReverb.reverbEnabled,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                val mutedInk = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp)
+                                        .padding(bottom = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Preset",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = mutedInk
+                                        )
+                                        AnimatedVisibility(
+                                            visible = spatial8dReverb.isReverbModified,
+                                            enter = fadeIn(),
+                                            exit = fadeOut()
+                                        ) {
+                                            MiniResetButton(
+                                                contentDescription = "Reset Reverb",
+                                                onClick = {
+                                                    spotifyViewModel.userPreferencesManager.resetReverb()
+                                                }
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        com.varun.obsidian.core.audio.ReverbPreset.entries.forEach { preset ->
+                                            val selected = spatial8dReverb.reverbPreset == preset
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (selected) ObsidianChrome.ink
+                                                        else ObsidianChrome.ink.copy(alpha = 0.08f)
+                                                    )
+                                                    .clickable(role = Role.RadioButton) {
+                                                        spotifyViewModel.userPreferencesManager.reverbPreset = preset
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = preset.label,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                                    ),
+                                                    color = if (selected) ObsidianChrome.background else ObsidianChrome.ink
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    ReverbSettingSliderRow(
+                                        label = "Room Size",
+                                        valueText = "${(spatial8dReverb.reverbRoomSize * 100f).roundToInt()}%",
+                                        value = spatial8dReverb.reverbRoomSize,
+                                        valueRange = 0.10f..0.98f,
+                                        mutedInk = mutedInk,
+                                        onValueChange = { spotifyViewModel.userPreferencesManager.reverbRoomSize = it }
+                                    )
+                                    ReverbSettingSliderRow(
+                                        label = "Damping",
+                                        valueText = "${(spatial8dReverb.reverbDamping * 100f).roundToInt()}%",
+                                        value = spatial8dReverb.reverbDamping,
+                                        valueRange = 0.05f..0.95f,
+                                        mutedInk = mutedInk,
+                                        onValueChange = { spotifyViewModel.userPreferencesManager.reverbDamping = it }
+                                    )
+                                    ReverbSettingSliderRow(
+                                        label = "Wet Mix",
+                                        valueText = "${(spatial8dReverb.reverbMix * 100f).roundToInt()}%",
+                                        value = spatial8dReverb.reverbMix,
+                                        valueRange = 0.0f..0.75f,
+                                        mutedInk = mutedInk,
+                                        onValueChange = { spotifyViewModel.userPreferencesManager.reverbMix = it }
+                                    )
+                                    if (bitPerfectMode && !spatial8dReverb.enabled8d) {
+                                        Text(
+                                            text = "Bypasses bit-exact passthrough while active.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = mutedInk
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // ── 6. OUTPUT PRECISION ──
                             SettingsRow(
@@ -863,20 +1115,20 @@ fun ProfileScreen(
                                         Text(
                                             text = outputPcmMode.label,
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color(0xFF8E95A5)
+                                            color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Color(0xFF8E95A5),
+                                            tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // ── 7. AUDIO PIPELINE ──
                             SettingsRow(
@@ -887,13 +1139,13 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = Color(0xFF8E95A5),
+                                        tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // ── 8. EQUALIZER (JADOO DSP) ──
                             SettingsRow(
@@ -904,7 +1156,7 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = Color(0xFF8E95A5),
+                                        tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -923,7 +1175,7 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp)
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color.Black)
+                                .background(ObsidianChrome.background)
                         ) {
                             // Row 1: Sources
                             SettingsRow(
@@ -934,13 +1186,13 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = Color(0xFF8E95A5),
+                                        tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Row 2: On Wi-Fi
                             SettingsRow(
@@ -953,7 +1205,7 @@ fun ProfileScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
-                                                    .background(Color(0xFF262833))
+                                                    .background(ObsidianChrome.neutral(Color(0xFF262833), Color(0xFFEDE8DF)))
                                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                                             ) {
                                                 Text(
@@ -967,21 +1219,21 @@ fun ProfileScreen(
                                         }
                                         Text(
                                             text = wifiQuality.label,
-                                            color = Color(0xFF8E95A5),
+                                            color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             fontSize = 14.sp
                                         )
                                         Spacer(Modifier.width(4.dp))
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Color(0xFF8E95A5),
+                                            tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Row 3: On mobile data
                             SettingsRow(
@@ -994,7 +1246,7 @@ fun ProfileScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
-                                                    .background(Color(0xFF262833))
+                                                    .background(ObsidianChrome.neutral(Color(0xFF262833), Color(0xFFEDE8DF)))
                                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                                             ) {
                                                 Text(
@@ -1008,21 +1260,21 @@ fun ProfileScreen(
                                         }
                                         Text(
                                             text = cellularQuality.label,
-                                            color = Color(0xFF8E95A5),
+                                            color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             fontSize = 14.sp
                                         )
                                         Spacer(Modifier.width(4.dp))
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Color(0xFF8E95A5),
+                                            tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Row 4: Dolby Atmos
                             SettingsRow(
@@ -1041,12 +1293,12 @@ fun ProfileScreen(
                                             spotifyViewModel.playbackController.reloadCurrentQuality()
                                         },
                                         enabled = true,
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Row 5: Bit-Perfect
                             SettingsRow(
@@ -1063,7 +1315,7 @@ fun ProfileScreen(
                                             spotifyViewModel.userPreferencesManager.bitPerfectMode = checked
                                         },
                                         enabled = true,
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
@@ -1086,7 +1338,7 @@ fun ProfileScreen(
                                     .fillMaxWidth()
                                     .padding(horizontal = 20.dp)
                                     .clip(RoundedCornerShape(20.dp))
-                                    .background(Color.Black)
+                                    .background(ObsidianChrome.background)
                             ) {
                                 SettingsRow(
                                     icon = Icons.Rounded.HighQuality,
@@ -1096,34 +1348,44 @@ fun ProfileScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 text = monochromeFocusQuality.codecSummary,
-                                                color = Color(0xFF8E95A5),
+                                                color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                                 fontSize = 13.sp
                                             )
                                             Spacer(Modifier.width(4.dp))
                                             Icon(
                                                 imageVector = Icons.Rounded.ChevronRight,
                                                 contentDescription = null,
-                                                tint = Color(0xFF8E95A5),
+                                                tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                                 modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     }
                                 )
 
-                                HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                                HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                                 val sessionOk = hasValidMonochromeSession && !monochromeSessionAlert
+                                val sessionLabel = when {
+                                    sessionOk -> "Verified"
+                                    monochromeVerificationStatus == com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.VerificationStatus.VERIFYING -> "Verifying..."
+                                    monochromeVerificationStatus == com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.VerificationStatus.INTERACTIVE_REQUIRED -> "Tap to verify"
+                                    else -> "Unverified"
+                                }
+                                val sessionColor = when {
+                                    sessionOk -> Color(0xFF34D399)
+                                    monochromeVerificationStatus == com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.VerificationStatus.VERIFYING -> Color(0xFFF59E0B)
+                                    else -> Color(0xFFEF4444)
+                                }
                                 SettingsRow(
                                     icon = Icons.Rounded.VerifiedUser,
                                     title = "Native Lossless Session",
                                     onClick = {
-                                        monochromeChallengeError = null
-                                        showMonochromeChallengeDialog = true
+                                        com.varun.obsidian.core.sources.monochrome.MonochromeSessionManager.openInteractivePrompt()
                                     },
                                     trailingContent = {
                                         Text(
-                                            text = if (sessionOk) "Verified" else "Unverified",
-                                            color = if (sessionOk) Color(0xFF34D399) else Color(0xFFEF4444),
+                                            text = sessionLabel,
+                                            color = sessionColor,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -1144,7 +1406,7 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp)
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color.Black)
+                                .background(ObsidianChrome.background)
                         ) {
                             SettingsRow(
                                 icon = Icons.Rounded.Download,
@@ -1155,13 +1417,13 @@ fun ProfileScreen(
                                         Text(
                                             text = downloadQuality.label,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = Color.White.copy(alpha = 0.7f)
+                                            color = ObsidianChrome.ink.copy(alpha = 0.7f)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Color(0xFF8E95A5),
+                                            tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -1169,7 +1431,7 @@ fun ProfileScreen(
                             )
 
                             HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.08f),
+                                color = ObsidianChrome.ink.copy(alpha = 0.08f),
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
 
@@ -1196,14 +1458,14 @@ fun ProfileScreen(
                                             onCheckedChange = {
                                                 spotifyViewModel.userPreferencesManager.downloadWifiOnly = it
                                             },
-                                            activeColor = Color.White
+                                            activeColor = ObsidianChrome.ink
                                         )
                                     }
                                 }
                             )
 
                             HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.08f),
+                                color = ObsidianChrome.ink.copy(alpha = 0.08f),
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
 
@@ -1218,13 +1480,13 @@ fun ProfileScreen(
                                         Text(
                                             text = if (downloadDirectoryUri != null) "Custom" else "Default",
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = Color.White.copy(alpha = 0.7f)
+                                            color = ObsidianChrome.ink.copy(alpha = 0.7f)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Color(0xFF8E95A5),
+                                            tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -1244,7 +1506,7 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp)
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color.Black)
+                                .background(ObsidianChrome.background)
                         ) {
                             val showCanvas by spotifyViewModel.userPreferencesManager.showCanvasFlow.collectAsStateWithLifecycle()
                             val currentStyle by spotifyViewModel.userPreferencesManager.lyricsStyleFlow.collectAsStateWithLifecycle()
@@ -1257,6 +1519,43 @@ fun ProfileScreen(
                             val spotifyExpired by com.varun.obsidian.core.data.canvas.SpotifyToken.needsSignIn.collectAsStateWithLifecycle()
                             val prioritizeSpotifyCanvas by spotifyViewModel.userPreferencesManager.prioritizeSpotifyCanvasFlow.collectAsStateWithLifecycle()
 
+                            SettingsRow(
+                                icon = Icons.Rounded.LightMode,
+                                title = "Theme",
+                                subtitle = themeMode.label,
+                                onClick = { showThemePicker = true },
+                                trailingContent = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.obsidian.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            )
+                            HorizontalDivider(
+                                color = ObsidianChrome.ink.copy(alpha = 0.08f),
+                                modifier = Modifier.padding(start = 72.dp, end = 20.dp)
+                            )
+
+                            val classicDock by spotifyViewModel.userPreferencesManager.classicMiniPlayerDockFlow.collectAsStateWithLifecycle()
+                            SettingsRow(
+                                icon = Icons.Rounded.MusicNote,
+                                title = "Classic mini-player",
+                                subtitle = "Use the circle and pill beside the tabs instead of the stacked player",
+                                trailingContent = {
+                                    ObsidianSwitch(
+                                        checked = classicDock,
+                                        onCheckedChange = { spotifyViewModel.userPreferencesManager.classicMiniPlayerDock = it },
+                                        activeColor = ObsidianChrome.ink
+                                    )
+                                }
+                            )
+                            HorizontalDivider(
+                                color = ObsidianChrome.ink.copy(alpha = 0.08f),
+                                modifier = Modifier.padding(start = 72.dp, end = 20.dp)
+                            )
+
                             // 1. Animated Cover Art / Spotify Canvas
                             SettingsRow(
                                 icon = Icons.Rounded.Animation,
@@ -1267,7 +1566,7 @@ fun ProfileScreen(
                                         onCheckedChange = { isChecked ->
                                             spotifyViewModel.userPreferencesManager.showCanvas = isChecked
                                         },
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
@@ -1278,7 +1577,7 @@ fun ProfileScreen(
                                 exit = shrinkVertically() + fadeOut()
                             ) {
                                 Column {
-                                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
+                                    HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
                                     // Stream over cellular
                                     Row(
                                         modifier = Modifier
@@ -1293,7 +1592,7 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 15.sp
                                             ),
-                                            color = Color.White,
+                                            color = ObsidianChrome.ink,
                                             modifier = Modifier.weight(1f)
                                         )
                                         ObsidianSwitch(
@@ -1301,11 +1600,11 @@ fun ProfileScreen(
                                             onCheckedChange = { isChecked ->
                                                 spotifyViewModel.userPreferencesManager.canvasOverCellular = isChecked
                                             },
-                                            activeColor = Color.White
+                                            activeColor = ObsidianChrome.ink
                                         )
                                     }
 
-                                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
+                                    HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
                                     // Canvas in Lyrics
                                     Row(
                                         modifier = Modifier
@@ -1320,7 +1619,7 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 15.sp
                                             ),
-                                            color = Color.White,
+                                            color = ObsidianChrome.ink,
                                             modifier = Modifier.weight(1f)
                                         )
                                         ObsidianSwitch(
@@ -1328,11 +1627,11 @@ fun ProfileScreen(
                                             onCheckedChange = { isChecked ->
                                                 spotifyViewModel.userPreferencesManager.showCanvasInLyrics = isChecked
                                             },
-                                            activeColor = Color.White
+                                            activeColor = ObsidianChrome.ink
                                         )
                                     }
 
-                                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
+                                    HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
                                     // Set up Spotify Canvas
                                     Row(
                                         modifier = Modifier
@@ -1348,13 +1647,13 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 15.sp
                                             ),
-                                            color = Color.White,
+                                            color = ObsidianChrome.ink,
                                             modifier = Modifier.weight(1f)
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = "Configure Spotify Canvas",
-                                            tint = Color.White.copy(alpha = 0.4f)
+                                            tint = ObsidianChrome.ink.copy(alpha = 0.4f)
                                         )
                                     }
 
@@ -1364,7 +1663,7 @@ fun ProfileScreen(
                                         exit = shrinkVertically() + fadeOut()
                                     ) {
                                         Column {
-                                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
+                                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
                                             // Prioritize Spotify Canvas
                                             Row(
                                                 modifier = Modifier
@@ -1379,7 +1678,7 @@ fun ProfileScreen(
                                                         fontWeight = FontWeight.SemiBold,
                                                         fontSize = 15.sp
                                                     ),
-                                                    color = Color.White,
+                                                    color = ObsidianChrome.ink,
                                                     modifier = Modifier.weight(1f)
                                                 )
                                                 ObsidianSwitch(
@@ -1387,7 +1686,7 @@ fun ProfileScreen(
                                                     onCheckedChange = { isChecked ->
                                                         spotifyViewModel.userPreferencesManager.prioritizeSpotifyCanvas = isChecked
                                                     },
-                                                    activeColor = Color.White
+                                                    activeColor = ObsidianChrome.ink
                                                 )
                                             }
                                         }
@@ -1395,7 +1694,7 @@ fun ProfileScreen(
                                 }
                             }
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Reduced effects for low-RAM / older devices
                             SettingsRow(
@@ -1408,12 +1707,12 @@ fun ProfileScreen(
                                         onCheckedChange = { isChecked ->
                                             spotifyViewModel.userPreferencesManager.reducedEffects = isChecked
                                         },
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // 2. Synced Lyrics
                             SettingsRow(
@@ -1425,7 +1724,7 @@ fun ProfileScreen(
                                         onCheckedChange = { isChecked ->
                                             spotifyViewModel.userPreferencesManager.syncedLyrics = isChecked
                                         },
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
@@ -1436,7 +1735,7 @@ fun ProfileScreen(
                                 exit = shrinkVertically() + fadeOut()
                             ) {
                                 Column {
-                                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
+                                    HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
                                     // Blur unfocused lyrics
                                     Row(
                                         modifier = Modifier
@@ -1451,7 +1750,7 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 15.sp
                                             ),
-                                            color = Color.White,
+                                            color = ObsidianChrome.ink,
                                             modifier = Modifier.weight(1f)
                                         )
                                         ObsidianSwitch(
@@ -1459,11 +1758,11 @@ fun ProfileScreen(
                                             onCheckedChange = { isChecked ->
                                                 spotifyViewModel.userPreferencesManager.lyricsBlur = isChecked
                                             },
-                                            activeColor = Color.White
+                                            activeColor = ObsidianChrome.ink
                                         )
                                     }
 
-                                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
+                                    HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
                                     // Lyrics sources
                                     Row(
                                         modifier = Modifier
@@ -1479,17 +1778,17 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 15.sp
                                             ),
-                                            color = Color.White,
+                                            color = ObsidianChrome.ink,
                                             modifier = Modifier.weight(1f)
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = "Configure Lyrics Sources",
-                                            tint = Color.White.copy(alpha = 0.4f)
+                                            tint = ObsidianChrome.ink.copy(alpha = 0.4f)
                                         )
                                     }
 
-                                    HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
+                                    HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(start = 72.dp, end = 20.dp))
                                     // Translation language
                                     Row(
                                         modifier = Modifier
@@ -1505,19 +1804,19 @@ fun ProfileScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 15.sp
                                             ),
-                                            color = Color.White,
+                                            color = ObsidianChrome.ink,
                                             modifier = Modifier.weight(1f)
                                         )
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = "Configure Translation Language",
-                                            tint = Color.White.copy(alpha = 0.4f)
+                                            tint = ObsidianChrome.ink.copy(alpha = 0.4f)
                                         )
                                     }
                                 }
                             }
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Lyrics Style
                             SettingsRow(
@@ -1529,20 +1828,20 @@ fun ProfileScreen(
                                         Text(
                                             text = currentStyle,
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color(0xFF8E95A5)
+                                            color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Color(0xFF8E95A5),
+                                            tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Linear Progress Bar
                             SettingsRow(
@@ -1555,12 +1854,12 @@ fun ProfileScreen(
                                             val newStyle = if (isChecked) "Linear" else "Wave"
                                             spotifyViewModel.userPreferencesManager.progressBarStyle = newStyle
                                         },
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Live Background
                             SettingsRow(
@@ -1572,12 +1871,12 @@ fun ProfileScreen(
                                         onCheckedChange = { isChecked ->
                                             spotifyViewModel.userPreferencesManager.liveBackgroundEnabled = isChecked
                                         },
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Immersive Player Mode
                             SettingsRow(
@@ -1589,12 +1888,12 @@ fun ProfileScreen(
                                         onCheckedChange = { isChecked ->
                                             spotifyViewModel.userPreferencesManager.immersiveModeEnabled = isChecked
                                         },
-                                        activeColor = Color.White
+                                        activeColor = ObsidianChrome.ink
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             // Music Change Transition
                             SettingsRow(
@@ -1606,13 +1905,13 @@ fun ProfileScreen(
                                         Text(
                                             text = trackTransitionStyle.shortLabel,
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color(0xFF8E95A5)
+                                            color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Color(0xFF8E95A5),
+                                            tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -1634,7 +1933,7 @@ fun ProfileScreen(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 1.sp
                             ),
-                            color = Color.Gray,
+                            color = ObsidianChrome.muted,
                             modifier = Modifier.padding(start = 32.dp, end = 20.dp, bottom = 8.dp)
                         )
                         Column(
@@ -1642,7 +1941,7 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp)
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color.Black)
+                                .background(ObsidianChrome.background)
                         ) {
                             SettingsRow(
                                 icon = Icons.Rounded.FileDownload,
@@ -1653,13 +1952,13 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = Color(0xFF8E95A5),
+                                        tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
                             )
 
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
+                            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 20.dp))
 
                             SettingsRow(
                                 icon = Icons.Rounded.FileUpload,
@@ -1670,7 +1969,7 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = Color(0xFF8E95A5),
+                                        tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1689,7 +1988,7 @@ fun ProfileScreen(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 1.sp
                             ),
-                            color = Color.Gray,
+                            color = ObsidianChrome.muted,
                             modifier = Modifier.padding(start = 32.dp, end = 20.dp, bottom = 8.dp)
                         )
                         Column(
@@ -1697,7 +1996,7 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp)
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color.Black)
+                                .background(ObsidianChrome.background)
                         ) {
                             SettingsRow(
                                 icon = Icons.Rounded.SystemUpdate,
@@ -1715,14 +2014,14 @@ fun ProfileScreen(
                                                 modifier = Modifier
                                                     .size(8.dp)
                                                     .clip(CircleShape)
-                                                    .background(Color.White)
+                                                    .background(ObsidianChrome.ink)
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
                                         }
                                         Icon(
                                             imageVector = Icons.Rounded.ChevronRight,
                                             contentDescription = null,
-                                            tint = Color(0xFF8E95A5),
+                                            tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -1826,7 +2125,7 @@ fun ProfileScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
                                         contentDescription = null,
-                                        tint = Color(0xFF8E95A5),
+                                        tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1906,6 +2205,55 @@ fun ProfileScreen(
             }
         }
 
+        if (showThemePicker) {
+            val selectionFeedback = rememberSelectionFeedback()
+            com.varun.obsidian.core.components.ObsidianDialog(
+                visible = true,
+                onDismissRequest = { showThemePicker = false },
+                useDialogWindow = true,
+                hazeState = null,
+                containerColor = MaterialTheme.obsidian.bgSurface,
+                borderColor = MaterialTheme.obsidian.textPrimary.copy(alpha = 0.13f),
+                title = "Theme",
+                useLightThemePalette = true,
+                showButtons = false
+            ) {
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AppThemeMode.entries.forEach { option ->
+                        val selected = option == themeMode
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) MaterialTheme.obsidian.accentMuted else Color.Transparent)
+                                .selectable(selected = selected, role = Role.RadioButton) {
+                                    if (!selected) {
+                                        selectionFeedback()
+                                        spotifyViewModel.userPreferencesManager.themeMode = option
+                                    }
+                                    showThemePicker = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.obsidian.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (selected) Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.obsidian.accentPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Native Lossless Quality Picker Dialog
         if (showMonochromeFocusDialog) {
             com.varun.obsidian.core.components.ObsidianDialog(
@@ -1913,8 +2261,8 @@ fun ProfileScreen(
                 onDismissRequest = { showMonochromeFocusDialog = false },
                 useDialogWindow = true,
                 hazeState = null,
-                containerColor = Color.Black,
-                borderColor = Color.White.copy(alpha = 0.10f),
+                containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+                borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
                 title = "Native Lossless Quality",
                 showButtons = false,
                 scrollableContent = true
@@ -1925,7 +2273,7 @@ fun ProfileScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) Color(0xFF222226) else Color.Transparent)
+                            .background(if (isSelected) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
                             .clickable {
                                 spotifyViewModel.userPreferencesManager.monochromeFocusQuality = tier
                                 spotifyViewModel.playbackController.reloadCurrentQuality()
@@ -1937,271 +2285,17 @@ fun ProfileScreen(
                         Text(
                             text = tier.label,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
-                            color = Color.White,
+                            color = ObsidianChrome.ink,
                             modifier = Modifier.weight(1f)
                         )
                         if (isSelected) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = ObsidianChrome.ink,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
-                }
-            }
-        }
-
-        // Visible user verification WebView dialog for remote challenge
-        if (showMonochromeChallengeDialog) {
-            var challengeInteractive by remember { mutableStateOf(false) }
-            var challengeRetryKey by remember { mutableStateOf(0) }
-            LaunchedEffect(
-                showMonochromeChallengeDialog,
-                challengeRetryKey,
-                challengeInteractive,
-                monochromeChallengeBusy,
-                monochromeChallengeError,
-            ) {
-                if (showMonochromeChallengeDialog &&
-                    !challengeInteractive &&
-                    !monochromeChallengeBusy &&
-                    monochromeChallengeError == null
-                ) {
-                    kotlinx.coroutines.delay(15_000L)
-                    if (!challengeInteractive && !monochromeChallengeBusy && monochromeChallengeError == null) {
-                        com.varun.obsidian.core.utils.ObsidianLog.w("ProfileScreen", "Native Lossless verification timed out after 15s")
-                        monochromeChallengeError = "Verification timed out. Check connection and retry."
-                    }
-                }
-            }
-            com.varun.obsidian.core.components.ObsidianDialog(
-                visible = true,
-                onDismissRequest = {
-                    if (!monochromeChallengeBusy) showMonochromeChallengeDialog = false
-                },
-                useDialogWindow = true,
-                hazeState = null,
-                containerColor = Color.Black,
-                borderColor = Color.White.copy(alpha = 0.10f),
-                title = "Verify Native Lossless",
-                showButtons = false
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    monochromeChallengeError?.let { err ->
-                        Text(
-                            text = err,
-                            color = Color(0xFFEF4444),
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                    }
-                    val challengeHtml = remember {
-                        """
-                        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/>
-                        <style>html,body{margin:0;padding:0;background:#000000;display:flex;align-items:center;justify-content:center;min-height:110px;}
-                        iframe{border:0;width:100%;height:110px;background:transparent;}</style></head>
-                        <body><iframe src="https://monochrome.st/challenge" title="Monochrome Check"></iframe>
-                        <script>
-                        window.addEventListener('message', function(e) {
-                          if (e.origin !== 'https://monochrome.st' || e.source !== document.querySelector('iframe').contentWindow) return;
-                          if (!e.data || e.data.type !== 'monochrome-challenge') return;
-                          if (!window.ObsidianMonochromeBridge) return;
-                          if (e.data.state === 'interactive') {
-                            window.ObsidianMonochromeBridge.onInteractive();
-                          } else if (e.data.state === 'done' && e.data.token) {
-                            window.ObsidianMonochromeBridge.onToken(String(e.data.token));
-                          } else if (e.data.state === 'error') {
-                            window.ObsidianMonochromeBridge.onError('Verification failed, please try again.');
-                          }
-                        });
-                        </script></body></html>
-                        """.trimIndent()
-                    }
-                    val isVerifyingNow = monochromeChallengeBusy || (!challengeInteractive && monochromeChallengeError == null)
-                    val keepChallengeSurface = monochromeChallengeError == null || challengeInteractive
-                    if (keepChallengeSurface) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(130.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.Black),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            androidx.compose.runtime.key(challengeRetryKey) {
-                                var webViewRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
-                                DisposableEffect(Unit) {
-                                    onDispose {
-                                        webViewRef?.let { wv ->
-                                            wv.stopLoading()
-                                            wv.removeJavascriptInterface("ObsidianMonochromeBridge")
-                                            wv.destroy()
-                                        }
-                                        webViewRef = null
-                                    }
-                                }
-                                androidx.compose.ui.viewinterop.AndroidView(
-                                    modifier = Modifier.fillMaxSize(),
-                                    factory = { ctx ->
-                                        android.webkit.WebView(ctx).apply {
-                                            settings.javaScriptEnabled = true
-                                            settings.domStorageEnabled = true
-                                            settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-                                            settings.javaScriptCanOpenWindowsAutomatically = false
-                                            settings.allowFileAccess = false
-                                            settings.allowContentAccess = false
-                                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                            android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-                                            android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                            setBackgroundColor(android.graphics.Color.BLACK)
-                                            webViewClient = object : android.webkit.WebViewClient() {
-                                                override fun shouldOverrideUrlLoading(
-                                                    view: android.webkit.WebView?,
-                                                    request: android.webkit.WebResourceRequest?,
-                                                ): Boolean {
-                                                    if (request?.isForMainFrame != true) return false
-                                                    val uri = request.url ?: return true
-                                                    val host = uri.host?.lowercase(java.util.Locale.ROOT).orEmpty()
-                                                    val allowed = uri.scheme.equals("https", ignoreCase = true) &&
-                                                        (host == "tauri.localhost" || host == "monochrome.st" || host.endsWith(".monochrome.st"))
-                                                    return !allowed
-                                                }
-                                                override fun onReceivedError(
-                                                    view: android.webkit.WebView?,
-                                                    request: android.webkit.WebResourceRequest?,
-                                                    error: android.webkit.WebResourceError?,
-                                                ) {
-                                                    val reqUrl = request?.url?.toString().orEmpty()
-                                                    if (reqUrl.contains("monochrome.st/challenge") || request?.isForMainFrame == true) {
-                                                        val msg = "Unable to reach monochrome.st (${error?.description ?: "network error"})"
-                                                        com.varun.obsidian.core.utils.ObsidianLog.w("ProfileScreen", "Native Lossless WebView error for $reqUrl: $msg")
-                                                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                                                            monochromeChallengeError = msg
-                                                        }
-                                                    }
-                                                }
-
-                                                override fun onReceivedHttpError(
-                                                    view: android.webkit.WebView?,
-                                                    request: android.webkit.WebResourceRequest?,
-                                                    errorResponse: android.webkit.WebResourceResponse?,
-                                                ) {
-                                                    val reqUrl = request?.url?.toString().orEmpty()
-                                                    val code = errorResponse?.statusCode ?: 0
-                                                    if (code >= 400 && (reqUrl.contains("monochrome.st/challenge") || request?.isForMainFrame == true)) {
-                                                        val msg = "Verification service error (HTTP $code)"
-                                                        com.varun.obsidian.core.utils.ObsidianLog.w("ProfileScreen", "Native Lossless HTTP error for $reqUrl: $msg")
-                                                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                                                            monochromeChallengeError = msg
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            val bridge = object {
-                                                @android.webkit.JavascriptInterface
-                                                fun onInteractive() {
-                                                    coroutineScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                                                        challengeInteractive = true
-                                                    }
-                                                }
-
-                                                @android.webkit.JavascriptInterface
-                                                fun onToken(token: String) {
-                                                    coroutineScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                                                        if (!showMonochromeChallengeDialog || monochromeChallengeBusy || token.isBlank()) return@launch
-                                                        monochromeChallengeBusy = true
-                                                        monochromeChallengeError = null
-                                                        val result = com.varun.obsidian.core.sources.monochrome.MonochromeSource.exchangeChallengeToken(token)
-                                                        monochromeChallengeBusy = false
-                                                        result.onSuccess { (session, expires) ->
-                                                            spotifyViewModel.userPreferencesManager.updateMonochromeSession(session, expires)
-                                                            showMonochromeChallengeDialog = false
-                                                            spotifyViewModel.playbackController.reloadCurrentQuality()
-                                                        }.onFailure { ex ->
-                                                            monochromeChallengeError = ex.message ?: "Failed to activate session"
-                                                        }
-                                                    }
-                                                }
-
-                                                @android.webkit.JavascriptInterface
-                                                fun onError(msg: String) {
-                                                    coroutineScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                                                        monochromeChallengeError = msg
-                                                    }
-                                                }
-                                            }
-                                            addJavascriptInterface(bridge, "ObsidianMonochromeBridge")
-                                            // Challenge endpoint restricts window.parent.postMessage to expected webview origins
-                                            loadDataWithBaseURL("https://tauri.localhost/", challengeHtml, "text/html", "UTF-8", null)
-                                            webViewRef = this
-                                        }
-                                    }
-                                )
-                            }
-                            if (isVerifyingNow) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color.Black),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = Color.White,
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            text = if (monochromeChallengeBusy) "Activating session..." else "Verifying...",
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        if (monochromeChallengeError != null && !monochromeChallengeBusy) {
-                            Text(
-                                text = "Retry",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        monochromeChallengeError = null
-                                        challengeInteractive = false
-                                        challengeRetryKey++
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Text(
-                            text = "Cancel",
-                            color = Color(0xFF8E95A5),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !monochromeChallengeBusy) {
-                                    showMonochromeChallengeDialog = false
-                                }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
                     }
                 }
             }
@@ -2242,9 +2336,10 @@ fun ProfileScreen(
                 onDismissRequest = { showLyricsStyleDialog = false },
                 useDialogWindow = true,
                 hazeState = null,
-                containerColor = Color.Black,
-                borderColor = Color.White.copy(alpha = 0.10f),
+                containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+                borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
                 title = "Lyrics Style",
+                useLightThemePalette = true,
                 showButtons = false,
                 scrollableContent = true
             ) {
@@ -2262,7 +2357,7 @@ fun ProfileScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) Color(0xFF222226) else Color.Transparent)
+                            .background(if (isSelected) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
                             .clickable {
                                 spotifyViewModel.userPreferencesManager.lyricsStyle = styleName
                                 showLyricsStyleDialog = false
@@ -2272,7 +2367,7 @@ fun ProfileScreen(
                     ) {
                         Text(
                             text = styleName,
-                            color = Color.White,
+                            color = ObsidianChrome.ink,
                             fontSize = 16.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             modifier = Modifier.weight(1f)
@@ -2281,7 +2376,7 @@ fun ProfileScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = "Selected",
-                                tint = Color.White,
+                                tint = ObsidianChrome.ink,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -2297,9 +2392,10 @@ fun ProfileScreen(
                 onDismissRequest = { showTrackTransitionDialog = false },
                 useDialogWindow = true,
                 hazeState = null,
-                containerColor = Color.Black,
-                borderColor = Color.White.copy(alpha = 0.10f),
+                containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+                borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
                 title = "Music Change Transition",
+                useLightThemePalette = true,
                 showButtons = false,
                 scrollableContent = true
             ) {
@@ -2310,7 +2406,7 @@ fun ProfileScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) Color(0xFF222226) else Color.Transparent)
+                            .background(if (isSelected) ObsidianChrome.neutral(Color(0xFF222226), MaterialTheme.obsidian.accentMuted) else Color.Transparent)
                             .clickable {
                                 spotifyViewModel.userPreferencesManager.trackTransitionStyle = style
                                 showTrackTransitionDialog = false
@@ -2320,7 +2416,7 @@ fun ProfileScreen(
                     ) {
                         Text(
                             text = style.label,
-                            color = Color.White,
+                            color = ObsidianChrome.ink,
                             fontSize = 16.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             modifier = Modifier.weight(1f)
@@ -2329,7 +2425,7 @@ fun ProfileScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = "Selected",
-                                tint = Color.White,
+                                tint = ObsidianChrome.ink,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -2345,10 +2441,11 @@ fun ProfileScreen(
             onDismissRequest = { showDownloadQualityDialog = false },
             useDialogWindow = true,
             hazeState = null,
-            containerColor = Color.Black,
-            borderColor = Color.White.copy(alpha = 0.10f),
+            containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+            borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
             title = "Download Quality",
-            showButtons = false,
+            useLightThemePalette = true,
+                showButtons = false,
             scrollableContent = true
         ) {
             // Obsidian order: Lossless first, then High, then Standard
@@ -2358,7 +2455,7 @@ fun ProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelected) Color(0xFF222226) else Color.Transparent)
+                        .background(if (isSelected) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
                         .clickable {
                             spotifyViewModel.userPreferencesManager.downloadQuality = quality
                             if (quality == DownloadQuality.MONOCHROME_LOSSLESS) verifyNativeLosslessIfNeeded()
@@ -2369,7 +2466,7 @@ fun ProfileScreen(
                 ) {
                     Text(
                         text = quality.label,
-                        color = Color.White,
+                        color = ObsidianChrome.ink,
                         fontSize = 16.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                         modifier = Modifier.weight(1f)
@@ -2379,7 +2476,7 @@ fun ProfileScreen(
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = "Selected",
-                            tint = Color.White,
+                            tint = ObsidianChrome.ink,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -2397,8 +2494,8 @@ fun ProfileScreen(
             showButtons = false,
             useDialogWindow = true,
             hazeState = null,
-            containerColor = Color.Black,
-            borderColor = Color.White.copy(alpha = 0.10f),
+            containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+            borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
             scrollableContent = true
         ) {
             val currentMode by spotifyViewModel.userPreferencesManager.automixPerformanceModeFlow.collectAsStateWithLifecycle()
@@ -2408,7 +2505,7 @@ fun ProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelected) Color(0xFF222226) else Color.Transparent)
+                        .background(if (isSelected) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
                         .clickable {
                             spotifyViewModel.userPreferencesManager.automixPerformanceMode = mode
                             showAutomixPerformanceDialog = false
@@ -2419,14 +2516,14 @@ fun ProfileScreen(
                     Text(
                         text = mode.label,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
-                        color = Color.White,
+                        color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                         modifier = Modifier.weight(1f)
                     )
                     if (isSelected) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = ObsidianChrome.neutral(Color.White, LightModalStyle.selected),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -2442,8 +2539,8 @@ fun ProfileScreen(
             showButtons = false,
             useDialogWindow = true,
             hazeState = null,
-            containerColor = Color.Black,
-            borderColor = Color.White.copy(alpha = 0.10f),
+            containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+            borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
             scrollableContent = true
         ) {
             val currentMode by spotifyViewModel.userPreferencesManager.outputPcmModeFlow.collectAsStateWithLifecycle()
@@ -2453,7 +2550,7 @@ fun ProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSelected) Color(0xFF222226) else Color.Transparent)
+                        .background(if (isSelected) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
                         .clickable {
                             spotifyViewModel.userPreferencesManager.outputPcmMode = mode
                             showOutputPrecisionDialog = false
@@ -2464,14 +2561,14 @@ fun ProfileScreen(
                     Text(
                         text = mode.label,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
-                        color = Color.White,
+                        color = ObsidianChrome.neutral(Color.White, LightModalStyle.title),
                         modifier = Modifier.weight(1f)
                     )
                     if (isSelected) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = ObsidianChrome.neutral(Color.White, LightModalStyle.selected),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -2487,8 +2584,8 @@ fun ProfileScreen(
                 onDismissRequest = { pickingQualityTarget = null },
                 useDialogWindow = true,
                 hazeState = null,
-                containerColor = Color.Black,
-                borderColor = Color.White.copy(alpha = 0.10f),
+                containerColor = ObsidianChrome.neutral(Color.Black, LightModalStyle.surface),
+                borderColor = ObsidianChrome.neutral(Color.White.copy(alpha = 0.10f), LightModalStyle.border),
                 title = "Audio Quality",
                 showButtons = false,
                 scrollableContent = true
@@ -2499,7 +2596,7 @@ fun ProfileScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) Color(0xFF222226) else Color.Transparent)
+                            .background(if (isSelected) ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled) else Color.Transparent)
                             .clickable {
                                 if (target == QualityTarget.WIFI) {
                                     spotifyViewModel.userPreferencesManager.audioQualityWifi = quality
@@ -2509,7 +2606,7 @@ fun ProfileScreen(
                                 if (quality == com.varun.obsidian.core.settings.AudioQuality.MONOCHROME_LOSSLESS) {
                                     verifyNativeLosslessIfNeeded()
                                 }
-                                if (!showMonochromeChallengeDialog) spotifyViewModel.playbackController.reloadCurrentQuality()
+                                spotifyViewModel.playbackController.reloadCurrentQuality()
                                 pickingQualityTarget = null
                             }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -2518,14 +2615,14 @@ fun ProfileScreen(
                         Text(
                             text = quality.label,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
-                            color = Color.White,
+                            color = ObsidianChrome.ink,
                             modifier = Modifier.weight(1f)
                         )
                         if (isSelected) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = ObsidianChrome.ink,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -2546,8 +2643,8 @@ fun ProfileScreen(
                         .fillMaxWidth(0.85f)
                         .widthIn(max = 460.dp)
                         .clip(RoundedCornerShape(28.dp))
-                        .background(Color.Black)
-                        .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(28.dp))
+                        .background(ObsidianChrome.background)
+                        .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.10f), RoundedCornerShape(28.dp))
                         .padding(24.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2563,7 +2660,7 @@ fun ProfileScreen(
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = Color.White
+                            color = ObsidianChrome.ink
                         )
                         Spacer(modifier = Modifier.height(24.dp))
                         Row(
@@ -2575,8 +2672,8 @@ fun ProfileScreen(
                                 modifier = Modifier.weight(1f).height(46.dp),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF222226),
-                                    contentColor = Color.White
+                                    containerColor = ObsidianChrome.neutral(Color(0xFF222226), LightModalStyle.disabled),
+                                    contentColor = ObsidianChrome.ink
                                 )
                             ) {
                                 Text("Cancel", fontWeight = FontWeight.SemiBold)
@@ -2591,7 +2688,7 @@ fun ProfileScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFFEF4444),
-                                    contentColor = Color.White
+                                    contentColor = ObsidianChrome.ink
                                 )
                             ) {
                                 Text("Sure", fontWeight = FontWeight.Bold)
@@ -2654,7 +2751,7 @@ fun IntegrationsCard(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val haptic = LocalHapticFeedback.current
+    val performHaptic = com.varun.obsidian.core.components.rememberObsidianHaptics()
 
     LaunchedEffect(spotifyImportState) {
         if (spotifyImportState is UiState.Success) {
@@ -2675,7 +2772,7 @@ fun IntegrationsCard(
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xFF161820).copy(alpha = 0.85f))
+            .background(ObsidianChrome.neutral(Color(0xFF161820), ObsidianChrome.lightRaised).copy(alpha = 0.85f))
             .padding(20.dp)
     ) {
         // Header with Clean Title & Subtitle
@@ -2689,13 +2786,13 @@ fun IntegrationsCard(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.12f)),
+                        .background(ObsidianChrome.ink.copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CloudDownload,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = ObsidianChrome.ink,
                         modifier = Modifier.size(17.dp)
                     )
                 }
@@ -2703,13 +2800,13 @@ fun IntegrationsCard(
                 Column {
                     Text(
                         text = "Quick Import",
-                        color = Color.White,
+                        color = ObsidianChrome.ink,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
                     )
                     Text(
                         text = "Sync playlists & songs instantly",
-                        color = Color.White.copy(alpha = 0.55f),
+                        color = ObsidianChrome.ink.copy(alpha = 0.55f),
                         fontSize = 12.sp
                     )
                 }
@@ -2724,7 +2821,7 @@ fun IntegrationsCard(
                 .fillMaxWidth()
                 .height(48.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.08f))
+                .background(ObsidianChrome.ink.copy(alpha = 0.08f))
                 .padding(4.dp)
         ) {
             val totalWidth = maxWidth
@@ -2766,8 +2863,8 @@ fun IntegrationsCard(
             val indicatorColor = lerp(Color(0xFF1DB954), Color(0xFFFF0000), progress)
 
             // Dynamic foreground colors based on continuous progress
-            val spotifyTextColor = lerp(Color.White, Color.White.copy(alpha = 0.6f), progress)
-            val ytTextColor = lerp(Color.White.copy(alpha = 0.6f), Color.White, progress)
+            val spotifyTextColor = lerp(ObsidianChrome.ink, ObsidianChrome.ink.copy(alpha = 0.6f), progress)
+            val ytTextColor = lerp(ObsidianChrome.ink.copy(alpha = 0.6f), ObsidianChrome.ink, progress)
 
             Box(
                 modifier = Modifier
@@ -2797,7 +2894,7 @@ fun IntegrationsCard(
                                             // Tap gesture
                                             val tapTab = if (change.position.x < tabWidthPx) 0 else 1
                                             if (tapTab != selectedTab) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                performHaptic(com.varun.obsidian.core.components.HapticProfile.NAV_TAB)
                                                 onTabSelected(tapTab)
                                             }
                                             coroutineScope.launch {
@@ -2821,7 +2918,7 @@ fun IntegrationsCard(
                                             }
 
                                             if (targetTab != selectedTab) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                performHaptic(com.varun.obsidian.core.components.HapticProfile.NAV_TAB)
                                                 onTabSelected(targetTab)
                                             }
 
@@ -2867,7 +2964,7 @@ fun IntegrationsCard(
                                     coroutineScope.launch {
                                         val target = if (offsetAnimatable.value > tabWidthPx * 0.5f) 1 else 0
                                         if (target != selectedTab) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            performHaptic(com.varun.obsidian.core.components.HapticProfile.NAV_TAB)
                                             onTabSelected(target)
                                         }
                                         offsetAnimatable.animateTo(
@@ -2966,7 +3063,7 @@ fun IntegrationsCard(
                 } else {
                     "Import playlists or songs from YouTube & YouTube Music"
                 },
-                color = Color.White.copy(alpha = 0.58f),
+                color = ObsidianChrome.ink.copy(alpha = 0.58f),
                 fontSize = 13.sp
             )
         }
@@ -2999,7 +3096,7 @@ fun IntegrationsCard(
                     serviceColor = Color(0xFF1DB954),
                     focusManager = focusManager,
                     keyboardController = keyboardController,
-                    haptic = haptic
+                    performHaptic = performHaptic
                 )
             } else {
                 AnimatedIntegrationInput(
@@ -3013,7 +3110,7 @@ fun IntegrationsCard(
                     serviceColor = Color(0xFFFF0000),
                     focusManager = focusManager,
                     keyboardController = keyboardController,
-                    haptic = haptic
+                    performHaptic = performHaptic
                 )
             }
         }
@@ -3033,7 +3130,7 @@ private fun AnimatedIntegrationInput(
     serviceColor: Color,
     focusManager: androidx.compose.ui.focus.FocusManager,
     keyboardController: androidx.compose.ui.platform.SoftwareKeyboardController?,
-    haptic: androidx.compose.ui.hapticfeedback.HapticFeedback
+    performHaptic: (com.varun.obsidian.core.components.HapticProfile) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val isValid = url.isNotBlank() && !isLoading
@@ -3144,12 +3241,12 @@ private fun AnimatedIntegrationInput(
                     OutlinedTextField(
                         value = url,
                         onValueChange = onUrlChange,
-                        placeholder = { Text(placeholder, color = Color.Gray, fontSize = 13.sp) },
+                        placeholder = { Text(placeholder, color = ObsidianChrome.muted, fontSize = 13.sp) },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.Link,
                                 contentDescription = null,
-                                tint = if (isFocused || url.isNotEmpty()) serviceColor else Color(0xFF6B7280),
+                                tint = if (isFocused || url.isNotEmpty()) serviceColor else ObsidianChrome.neutral(Color(0xFF6B7280), Color(0xFF5C5850)),
                                 modifier = Modifier.size(18.dp)
                             )
                         },
@@ -3161,7 +3258,7 @@ private fun AnimatedIntegrationInput(
                             ) {
                                 IconButton(
                                     onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        performHaptic(com.varun.obsidian.core.components.HapticProfile.TAP)
                                         onClear()
                                     },
                                     modifier = Modifier.size(28.dp)
@@ -3169,7 +3266,7 @@ private fun AnimatedIntegrationInput(
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = "Clear link",
-                                        tint = Color.Gray,
+                                        tint = ObsidianChrome.muted,
                                         modifier = Modifier.size(17.dp)
                                     )
                                 }
@@ -3182,7 +3279,7 @@ private fun AnimatedIntegrationInput(
                         keyboardActions = KeyboardActions(
                             onDone = {
                                 if (isValid) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    performHaptic(com.varun.obsidian.core.components.HapticProfile.CONFIRM)
                                     focusManager.clearFocus()
                                     keyboardController?.hide()
                                     onImport()
@@ -3198,8 +3295,8 @@ private fun AnimatedIntegrationInput(
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = borderColor,
                             unfocusedBorderColor = borderColor,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
+                            focusedTextColor = ObsidianChrome.ink,
+                            unfocusedTextColor = ObsidianChrome.ink,
                             focusedContainerColor = Color(0xFF141414),
                             unfocusedContainerColor = Color(0xFF141414)
                         )
@@ -3231,7 +3328,7 @@ private fun AnimatedIntegrationInput(
                                         colors = listOf(
                                             serviceColor.copy(alpha = 0.2f),
                                             serviceColor,
-                                            Color.White,
+                                            ObsidianChrome.ink,
                                             serviceColor,
                                             serviceColor.copy(alpha = 0.2f)
                                         ),
@@ -3268,7 +3365,7 @@ private fun AnimatedIntegrationInput(
                     .background(buttonBgColor)
                     .pressableScale(0.88f, hapticsEnabled = false)
                     .clickable(enabled = isValid) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        performHaptic(com.varun.obsidian.core.components.HapticProfile.CONFIRM)
                         focusManager.clearFocus()
                         keyboardController?.hide()
                         onImport()
@@ -3286,14 +3383,14 @@ private fun AnimatedIntegrationInput(
                     if (loading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
-                            color = Color.White,
+                            color = ObsidianChrome.ink,
                             strokeWidth = 2.5.dp
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.ArrowForward,
                             contentDescription = "Import",
-                            tint = if (isValid) Color.White else Color(0xFF6B7280),
+                            tint = if (isValid) ObsidianChrome.ink else ObsidianChrome.neutral(Color(0xFF6B7280), Color(0xFF5C5850)),
                             modifier = Modifier
                                 .size(22.dp)
                                 .offset(x = if (isValid) arrowNudgeX.dp else 0.dp)
@@ -3337,7 +3434,7 @@ private fun QualityWarningLine(icon: androidx.compose.ui.graphics.vector.ImageVe
         Text(
             text = text,
             fontSize = 13.sp,
-            color = Color.White.copy(alpha = 0.9f),
+            color = ObsidianChrome.ink.copy(alpha = 0.9f),
             lineHeight = 18.sp
         )
     }
@@ -3372,13 +3469,13 @@ private fun SettingsRow(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF262833)),
+                .background(ObsidianChrome.neutral(Color(0xFF262833), Color(0xFFEDE8DF))),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = Color.White,
+                tint = ObsidianChrome.ink,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -3392,14 +3489,14 @@ private fun SettingsRow(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp
                 ),
-                color = Color.White
+                color = ObsidianChrome.ink
             )
             if (!subtitle.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                    color = Color(0xFF8E95A5)
+                    color = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54))
                 )
             }
         }
@@ -3435,7 +3532,7 @@ private fun SettingsCategoryRow(
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 16.sp,
             ),
-            color = Color.White,
+            color = ObsidianChrome.ink,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!statusText.isNullOrBlank()) {
@@ -3450,10 +3547,79 @@ private fun SettingsCategoryRow(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = Color(0xFF8E95A5),
+                tint = ObsidianChrome.neutral(Color(0xFF8E95A5), Color(0xFF5F5B54)),
                 modifier = Modifier.size(20.dp),
             )
         }
+    }
+}
+
+@Composable
+private fun MiniResetButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val mutedInk = ObsidianChrome.neutral(Color(0xFF9BA3B4), Color(0xFF5F5B54))
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(ObsidianChrome.ink.copy(alpha = 0.08f))
+            .clickable(role = Role.Button, onClickLabel = contentDescription, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.RestartAlt,
+            contentDescription = contentDescription,
+            tint = mutedInk,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = "Reset",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = mutedInk,
+        )
+    }
+}
+
+@Composable
+private fun ReverbSettingSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    mutedInk: Color,
+    onValueChange: (Float) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = ObsidianChrome.ink,
+            )
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium,
+                color = mutedInk,
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            colors = SliderDefaults.colors(
+                thumbColor = ObsidianChrome.ink,
+                activeTrackColor = ObsidianChrome.ink,
+                inactiveTrackColor = ObsidianChrome.ink.copy(alpha = 0.16f),
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
