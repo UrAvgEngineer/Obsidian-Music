@@ -2029,7 +2029,7 @@ fun ProfileScreen(
                             )
 
                             HorizontalDivider(
-                                color = Color(0xFF1E2028),
+                                color = ObsidianChrome.neutral(Color(0xFF1E2028), MaterialTheme.obsidian.outline),
                                 thickness = 0.75.dp,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
