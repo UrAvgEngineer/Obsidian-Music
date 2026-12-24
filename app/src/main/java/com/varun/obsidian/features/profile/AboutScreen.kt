@@ -1,5 +1,8 @@
 package com.varun.obsidian.features.profile
 
+import com.varun.obsidian.theme.obsidian
+import com.varun.obsidian.theme.ObsidianChrome
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -173,8 +176,8 @@ fun AboutScreen(
                     .fillMaxWidth(0.82f)
                     .widthIn(max = 420.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Color.Black)
-                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(24.dp))
+                    .background(ObsidianChrome.background)
+                    .border(1.dp, ObsidianChrome.ink.copy(alpha = 0.10f), RoundedCornerShape(24.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(28.dp),
                 contentAlignment = Alignment.Center
@@ -188,12 +191,12 @@ fun AboutScreen(
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = "Done",
-                                tint = Color(0xFF34D399),
+                                tint = ObsidianChrome.neutral(Color(0xFF34D399), Color(0xFF13765D)),
                                 modifier = Modifier.size(48.dp)
                             )
                         } else {
                             CircularProgressIndicator(
-                                color = Color.White,
+                                color = ObsidianChrome.ink,
                                 strokeWidth = 3.dp,
                                 modifier = Modifier.size(40.dp)
                             )
@@ -205,7 +208,7 @@ fun AboutScreen(
                     Text(
                         text = logStatus,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
+                        color = ObsidianChrome.ink,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -216,7 +219,7 @@ fun AboutScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.obsidian.bgCanvas)
             .animatedStatusBarsPadding()
             .landscapeSafeHorizontalPadding()
     ) {
@@ -237,7 +240,7 @@ fun AboutScreen(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.4.sp
                 ),
-                color = Color.White
+                color = ObsidianChrome.ink
             )
 
             Spacer(modifier = Modifier.height(28.dp))
@@ -273,7 +276,7 @@ fun AboutScreen(
                             fontWeight = FontWeight.Bold,
                             fontSize = 22.sp
                         ),
-                        color = Color.White
+                        color = ObsidianChrome.ink
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -322,7 +325,7 @@ fun AboutScreen(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 16.sp
                         ),
-                        color = Color.White
+                        color = ObsidianChrome.ink
                     )
                     Text(
                         text = "GitHub",
@@ -338,7 +341,7 @@ fun AboutScreen(
                 )
             }
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f))
 
             Spacer(modifier = Modifier.height(28.dp))
 
@@ -360,7 +363,7 @@ fun AboutScreen(
                 onClick = { uriHandler.openUri("https://github.com/Varun7009/Obsidian-Music") }
             )
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f))
 
             AboutActionRow(
                 icon = Icons.AutoMirrored.Rounded.Send,
@@ -368,7 +371,7 @@ fun AboutScreen(
                 onClick = { uriHandler.openUri("https://t.me/obsidianmusichelp") }
             )
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+            HorizontalDivider(color = ObsidianChrome.ink.copy(alpha = 0.06f))
 
             AboutActionRow(
                 icon = Icons.Rounded.Download,
@@ -409,7 +412,7 @@ fun AboutScreen(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
-                tint = Color.White,
+                tint = ObsidianChrome.ink,
                 modifier = Modifier.size(24.dp)
             )
         }
@@ -433,7 +436,7 @@ private fun AboutActionRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White,
+            tint = ObsidianChrome.ink,
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(14.dp))
@@ -443,7 +446,7 @@ private fun AboutActionRow(
                 fontWeight = FontWeight.Medium,
                 fontSize = 15.5.sp
             ),
-            color = Color.White,
+            color = ObsidianChrome.ink,
             modifier = Modifier.weight(1f)
         )
         Icon(
